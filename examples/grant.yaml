@@ -1,0 +1,47 @@
+# Grant's configuration in the demo. Its secrets come from compose.yaml, and TLS
+# is off. For your own installation, start from the complete example in
+# https://kabsdk.github.io/grant/#configure instead.
+
+database:
+  url: ${GRANT_DATABASE_URL}
+
+service_account_encryption_key: ${GRANT_SERVICE_ACCOUNT_ENCRYPTION_KEY}
+
+ldap:
+  url: ldap://389ds:3389
+  # The demo directory has no certificate. For your own directory, delete this
+  # line: an ldap:// address then switches to TLS before any password is sent.
+  start_tls: false
+  allow_empty_groups: true
+  account_lock_attribute: nsAccountLock
+  bind_dn: uid=grant,ou=system,dc=example,dc=test
+  bind_password: ${GRANT_LDAP_PASSWORD}
+  users_base_dn: ou=people,dc=example,dc=test
+  service_accounts_base_dn: ou=services,dc=example,dc=test
+  groups_base_dn: ou=groups,dc=example,dc=test
+  sync:
+    # The demo's pace. Delete this line to sync every 5 minutes.
+    interval: 10s
+
+management_ui:
+  public_url: http://localhost:8080
+  listen:
+    address: 0.0.0.0
+    port: 8080
+  admin_password: ${GRANT_ADMIN_PASSWORD}
+  sign_in:
+    method: ldap
+
+# Browsers keep cookies per host name, not per port, so My account is at
+# 127.0.0.1 and management at localhost.
+selfservice_ui:
+  public_url: http://127.0.0.1:8081
+  listen:
+    address: 0.0.0.0
+    port: 8081
+  sign_in:
+    method: ldap
+  mail:
+    from: grant@example.test
+    smtp: mailpit:1025
+    tls: none

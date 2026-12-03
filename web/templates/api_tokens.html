@@ -1,0 +1,28 @@
+{{define "api_token_section"}}<section><div class="actions"><h2 style="flex:1">API tokens</h2>
+{{if and .Active (not .AdministratorTokenActive)}}<a class="button" href="/users/{{.UserID}}/tokens/new">Create token</a>
+{{else if .AdministratorTokenActive}}<button disabled title="Revoke the current token first">Create token</button>{{end}}</div>
+{{if .Administrator}}<p>A root owner may have one active token. It expires within 24 hours. Creating another token never replaces it.</p>
+{{else if eq .UserKind "service"}}<p>These tokens act as <code>{{.Username}}</code>. Domain owners and root owners manage them.</p>
+{{else}}<p>Each token acts as <code>{{.Username}}</code>. It may expire at a chosen time or never expire.</p>{{end}}
+{{if .Tokens}}<div class="table-scroll"><table><thead><tr><th>Name</th><th>Token</th><th>Created</th><th>Expires</th><th>Last used</th><th>Status</th><th>Comment</th><th></th></tr></thead><tbody>
+{{range .Tokens}}<tr><td><code>{{.Name}}</code>{{if .IssuedBy}}<br><small>by {{.IssuedBy}}</small>{{end}}</td><td><code>{{.Hint}}</code></td><td>{{.CreatedAt.UTC.Format "2006-01-02 15:04 UTC"}}</td><td>{{if .ExpiresAt}}{{.ExpiresAt.UTC.Format "2006-01-02 15:04 UTC"}}{{else}}never{{end}}</td><td>{{if .LastUsedAt}}{{.LastUsedAt.UTC.Format "2006-01-02 15:04 UTC"}}{{else}}never{{end}}</td><td>{{.Status}}{{if .RevokedBy}}<br><small>by {{.RevokedBy}}</small>{{end}}</td><td><form method="post" action="/users/{{$.UserID}}/tokens/{{.ID}}/comment"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input name="comment" value="{{.Comment}}" maxlength="500" aria-label="Comment for {{.Name}}"><button class="secondary">Save</button></form></td><td>{{if ne .Status "revoked"}}<form method="post" action="/users/{{$.UserID}}/tokens/{{.ID}}/revoke"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="danger">Revoke</button></form>{{end}}</td></tr>{{end}}
+</tbody></table></div>{{else}}<p class="muted-text">No API tokens.</p>{{end}}
+{{if .AdministratorTokenActive}}<p class="muted-text">Revoke the current token before creating another one.</p>{{end}}</section>{{end}}
+
+{{define "api_token_form"}}{{template "head" .}}<h1>Create an API token for <code>{{.Data.Username}}</code></h1>
+{{if .Data.Administrator}}<p>This administrator token must expire within 24 hours. Only one may be active.</p>{{else}}<p>Leave the lifetime empty if the token should not expire.</p>{{end}}
+<form method="post" action="/users/{{.Data.UserID}}/tokens/new">{{template "csrf" .}}
+<label for="name">Name</label><input id="name" name="name" value="{{.Data.Name}}" maxlength="63" pattern="[a-z0-9][a-z0-9._-]{0,62}" placeholder="my-laptop" required autofocus>
+<label for="comment">Comment (optional)</label><textarea id="comment" name="comment" maxlength="500" placeholder="Where this token is stored or used">{{.Data.Comment}}</textarea>
+<label for="lifetime_value">Lifetime{{if not .Data.Administrator}} (optional){{end}}</label><div class="actions"><input id="lifetime_value" name="lifetime_value" type="number" min="1" value="{{.Data.LifetimeValue}}" {{if .Data.Administrator}}required{{end}}><select name="lifetime_unit" aria-label="Lifetime unit"><option value="minutes" {{if eq .Data.LifetimeUnit "minutes"}}selected{{end}}>minutes</option><option value="hours" {{if eq .Data.LifetimeUnit "hours"}}selected{{end}}>hours</option><option value="days" {{if eq .Data.LifetimeUnit "days"}}selected{{end}}>days</option></select></div>
+<div class="actions"><button>Create token</button><a class="button secondary" href="/users/{{.Data.UserID}}">Cancel</a></div></form>
+{{template "foot" .}}{{end}}
+
+{{define "api_token_show"}}{{template "head" .}}<h1>API token of <code>{{.Data.Username}}</code></h1>
+<p><strong>{{.Data.Name}}</strong>{{if .Data.Comment}} — {{.Data.Comment}}{{end}}</p>
+<p>Copy this token now. Grant cannot show it again.{{if .Data.ExpiresAt}} It expires {{.Data.ExpiresAt.UTC.Format "2006-01-02 15:04 UTC"}}.{{end}}</p>
+<button type="button" class="copy-field" data-copy title="Click to copy"><code>{{.Data.Token}}</code><span class="copy-label" aria-live="polite">Copy</span></button>
+<script src="/static/copy.js" defer></script>
+<p class="muted-text">Send it as <code>Authorization: Bearer …</code> to <code>/api/v1</code>.</p>
+<div class="actions"><a class="button secondary" href="/users/{{.Data.UserID}}">Back to {{.Data.Username}}</a></div>
+{{template "foot" .}}{{end}}

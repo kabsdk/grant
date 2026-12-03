@@ -1,0 +1,8 @@
+{
+  "type": "service",
+  "name": "chat",
+  "domain": "chat",
+  "display_name": "Chat",
+  "description": "Team chat in the browser and on your phone.",
+  "url": "https://chat.example.org"
+}

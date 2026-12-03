@@ -1,0 +1,16 @@
+{
+  "type": "delegation",
+  "domain": "chat",
+  "role": "r_chat_onboarder",
+  "actions": [
+    "manage_members",
+    "approve_requests"
+  ],
+  "targets": [
+    {
+      "type": "role",
+      "name": "r_chat_user"
+    }
+  ],
+  "description": "Grant and approve the Chat user role"
+}

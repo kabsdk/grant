@@ -1,0 +1,9 @@
+# Editor files: VS Code "Local History" copies and "VS Code Counter" reports
+.history/
+.VSCodeCounter/
+# The binary `go build ./cmd/grant` leaves in the repository root
+/grant
+# Local environment files
+.env
+__pycache__/
+*.pyc

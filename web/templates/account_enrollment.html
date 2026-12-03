@@ -1,0 +1,13 @@
+{{define "account-enrollment"}}{{template "head" .}}<div class="col">
+{{if .Data.Limited}}<form class="panel stack" action="{{.Data.BasePath}}/complete" method="post">{{template "csrf" .}}<input type="hidden" name="expected_policy_revision" value="{{.Data.Policy.Revision}}">
+<div><h1>Choose your password</h1><p class="lead">You'll sign in with it everywhere that uses your Grant account.</p></div>
+<div class="field"><label for="new-password">New password</label><input id="new-password" type="password" name="new_password" autocomplete="new-password" required autofocus></div>
+<div class="field"><label for="confirmation">Type it again</label><input id="confirmation" type="password" name="confirmation" autocomplete="new-password" required></div>
+{{template "password-rules" .Data.Policy}}
+<button type="submit" class="full">Save password</button></form>
+{{else}}<script src="/enroll/confirmation.js" defer></script>
+<form class="panel stack" action="/enroll/prove" method="post">{{template "csrf" .}}<input id="enrollment-token" type="hidden" name="token" value="">
+<div><h1>Welcome to Grant</h1><p class="lead">Continue to choose your password. Opening this page changes nothing yet.</p></div>
+<button type="submit" class="full">Continue</button></form>
+<noscript><p class="notice">Turn on JavaScript to continue from your link.</p></noscript>{{end}}
+</div>{{template "foot" .}}{{end}}

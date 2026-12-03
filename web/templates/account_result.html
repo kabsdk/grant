@@ -1,0 +1,4 @@
+{{define "account-result"}}{{template "head" .}}<div class="col"><section class="panel"><h1>{{.Title}}</h1><p role="status">{{.Data.Message}}</p>
+<div class="row"><a class="button" href="{{.Data.NextURL}}">{{.Data.NextLabel}}</a>{{if .Data.OtherURL}}<a class="button secondary" href="{{.Data.OtherURL}}">{{.Data.OtherLabel}}</a>{{end}}</div>
+</section></div>{{template "foot" .}}{{end}}
+{{define "account-continue"}}<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/account"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Signed in · Grant</title><link rel="stylesheet" href="/static/account.css"></head><body><main><div class="col"><section class="panel"><h1>Signed in</h1><p role="status"><a class="button" href="/account">Continue to My account</a></p></section></div></main></body></html>{{end}}

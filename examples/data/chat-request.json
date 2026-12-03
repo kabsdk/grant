@@ -1,0 +1,9 @@
+{
+  "type": "access_request",
+  "subject": "dave",
+  "target": {
+    "type": "role",
+    "name": "r_chat_user"
+  },
+  "reason": "I have joined the team and need chat access."
+}

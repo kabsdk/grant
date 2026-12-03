@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    name: Release checks
+    uses: ./.github/workflows/checks.yml
+    permissions:
+      contents: read
+
+  image:
+    name: Publish ${{ github.ref_name }}
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/grant
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Validate release tag
+        env:
+          TAG: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "error: release tag must resemble v1.2.3" >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD "origin/$DEFAULT_BRANCH"; then
+            echo "error: $TAG does not point to a commit on $DEFAULT_BRANCH" >&2
+            exit 1
+          fi
+          if ! grep -qx "## $TAG" CHANGELOG.md; then
+            echo "error: CHANGELOG.md has no section \"## $TAG\" for the release notes" >&2
+            exit 1
+          fi
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Build and publish the image
+        id: image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.ref_name }}
+          labels: |
+            org.opencontainers.image.title=Grant
+            org.opencontainers.image.description=Access management in front of the LDAP directory your applications already use
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.url=https://kabsdk.github.io/grant/
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+          cache-from: type=gha,scope=grant
+          cache-to: type=gha,mode=max,scope=grant
+          provenance: mode=max
+          sbom: true
+
+      - name: Record image version
+        env:
+          TAG: ${{ github.ref_name }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: echo "\`$IMAGE:$TAG@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # A new GHCR package is private, so the first release stops here until the package is made public.
+  public:
+    name: Anyone can pull ${{ github.ref_name }}
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Pull without credentials
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/grant@${{ needs.image.outputs.digest }}
+        run: |
+          if ! docker pull "$IMAGE"; then
+            echo "error: $IMAGE needs credentials. Make the package public (Package settings, Change visibility), then re-run this job." >&2
+            exit 1
+          fi
+
+  notes:
+    name: Release notes
+    needs: public
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Publish the changelog's section as the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          awk -v heading="## $TAG" '$0 == heading { found = 1; next } found && /^## / { exit } found' CHANGELOG.md \
+            > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --verify-tag --title "Grant $TAG" --notes-file "$RUNNER_TEMP/notes.md"

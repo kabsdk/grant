@@ -1,0 +1,2173 @@
+openapi: 3.1.0
+info:
+  title: Grant native API
+  version: 1.0.0
+  description: >-
+    Authenticated API for users, domains, groups, roles, services,
+    delegations, and access requests. The web UI and API share application commands and
+    authorization checks, but token lifecycle and browser sign-in are UI-only.
+    TLS is recommended for production.
+servers:
+  - url: http://127.0.0.1:8080/api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: Users
+  - name: Domains
+  - name: Groups
+  - name: Roles
+  - name: Services
+  - name: Password rules
+  - name: Memberships
+  - name: Assignments
+  - name: Grants
+  - name: Authentication
+  - name: Service passwords
+  - name: Delegations
+  - name: Access requests
+  - name: History
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      description: >-
+        Liveness: the process is running. It checks nothing else, so a probe
+        never restarts Grant because PostgreSQL or LDAP is away.
+      security: []
+      responses:
+        '200':
+          description: Service is running.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, const: ok}
+  /ready:
+    get:
+      operationId: getReady
+      description: >-
+        Readiness: PostgreSQL answers within a second and has this release's
+        schema. Send no traffic while it fails. LDAP is not checked;
+        management works while LDAP is away.
+      security: []
+      responses:
+        '200':
+          description: Ready to serve.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, const: ready}
+        '503': {$ref: '#/components/responses/Problem'}
+  /metrics:
+    get:
+      operationId: getMetrics
+      description: >-
+        Prometheus metrics for alerting on LDAP sync, password rules and account
+        email. Like health and readiness, it needs no token and reveals no names.
+      security: []
+      responses:
+        '200':
+          description: Metrics in the Prometheus text format.
+          content:
+            text/plain:
+              schema: {type: string}
+        '503': {$ref: '#/components/responses/Problem'}
+  /audit-events:
+    get:
+      tags: [History]
+      operationId: listAuditEvents
+      description: The whole audit log, for root owners.
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200':
+          description: A page of audit events.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuditEventPage'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+  /users/{username}/history:
+    parameters:
+      - $ref: '#/components/parameters/Username'
+    get:
+      tags: [History]
+      operationId: listUserHistory
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200': {description: History directly involving this user, visible to an actor who administers it, content: {application/json: {schema: {$ref: '#/components/schemas/EntityHistoryPage'}}}}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /groups/{group}/history:
+    parameters:
+      - $ref: '#/components/parameters/GroupName'
+    get:
+      tags: [History]
+      operationId: listGroupHistory
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200': {description: History directly involving this group, visible to an actor who administers it, content: {application/json: {schema: {$ref: '#/components/schemas/EntityHistoryPage'}}}}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /roles/{role}/history:
+    parameters:
+      - $ref: '#/components/parameters/RoleName'
+    get:
+      tags: [History]
+      operationId: listRoleHistory
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200': {description: History directly involving this role, visible to an actor who administers it, content: {application/json: {schema: {$ref: '#/components/schemas/EntityHistoryPage'}}}}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /delegations/{delegation}/history:
+    parameters:
+      - $ref: '#/components/parameters/DelegationID'
+    get:
+      tags: [History]
+      operationId: listDelegationHistory
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200': {description: History involving this delegation, content: {application/json: {schema: {$ref: '#/components/schemas/EntityHistoryPage'}}}}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /access-requests/{request_id}/history:
+    parameters:
+      - $ref: '#/components/parameters/RequestID'
+    get:
+      tags: [History]
+      operationId: listAccessRequestHistory
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200': {description: History for this access request, visible to its authorized participants and administrators, content: {application/json: {schema: {$ref: '#/components/schemas/EntityHistoryPage'}}}}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /users:
+    get:
+      tags: [Users]
+      operationId: listUsers
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200':
+          description: A page of users.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [users, next_page_token]
+                properties:
+                  users: {type: array, items: {$ref: '#/components/schemas/User'}}
+                  next_page_token: {$ref: '#/components/schemas/NextPageToken'}
+        '400': {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [Users]
+      operationId: createUser
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UserCreate'}
+      responses:
+        '201':
+          description: User created, or the original response replayed.
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/User'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '413': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+        '503':
+          description: send_password_link was true, but set-password emails are not enabled. Nobody was created.
+          content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
+  /users/{username}:
+    parameters:
+      - $ref: '#/components/parameters/Username'
+    get:
+      tags: [Users]
+      operationId: getUser
+      parameters:
+        - $ref: '#/components/parameters/IfNoneMatch'
+      responses:
+        '200':
+          description: The base user resource.
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/User'}
+        '304': {description: The supplied ETag is current.}
+        '404': {$ref: '#/components/responses/Problem'}
+    patch:
+      tags: [Users]
+      operationId: patchUser
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: {$ref: '#/components/schemas/UserPatch'}
+      responses:
+        '200':
+          description: Updated user.
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/User'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+  /users/{username}/effective-roles:
+    parameters:
+      - $ref: '#/components/parameters/Username'
+    get:
+      tags: [Users]
+      operationId: listEffectiveUserRoles
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200':
+          description: A page of effective roles with typed explanation paths.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EffectiveRolePage'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /users/{username}/effective-groups:
+    parameters:
+      - $ref: '#/components/parameters/Username'
+    get:
+      tags: [Users]
+      operationId: listEffectiveUserGroups
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200':
+          description: A page of effective groups with typed explanation paths.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EffectiveGroupPage'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /users/{username}/owned-domains:
+    parameters:
+      - $ref: '#/components/parameters/Username'
+    get:
+      tags: [Domains]
+      operationId: listOwnedDomains
+      responses:
+        '200':
+          description: The paths of the domains the user owns. The root domain's path is empty.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [domains]
+                properties:
+                  domains: {type: array, items: {type: string}}
+        '404': {$ref: '#/components/responses/Problem'}
+  /users/{username}/owned-domains/{domain}:
+    parameters:
+      - $ref: '#/components/parameters/Username'
+      - $ref: '#/components/parameters/DomainPath'
+    put:
+      tags: [Domains]
+      operationId: addDomainOwner
+      description: >-
+        Makes the user an owner of the domain. Owners of a domain above may do
+        this; for the root domain, root owners.
+      responses:
+        '201': {$ref: '#/components/responses/LinkCreated'}
+        '204': {$ref: '#/components/responses/LinkNoOp'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [Domains]
+      operationId: removeDomainOwner
+      description: Ends the ownership. The break-glass administrator always owns the root domain.
+      responses:
+        '204': {$ref: '#/components/responses/LinkNoOp'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+  /domains:
+    get:
+      tags: [Domains]
+      operationId: listDomains
+      responses:
+        '200':
+          description: The complete domain tree, including the root domain whose path is empty.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [domains]
+                properties:
+                  domains: {type: array, items: {$ref: '#/components/schemas/Domain'}}
+    post:
+      tags: [Domains]
+      operationId: createDomain
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DomainCreate'}
+      responses:
+        '201':
+          description: Domain created with its owners.
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Domain'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+  /domains/{domain}:
+    parameters:
+      - $ref: '#/components/parameters/DomainPath'
+    get:
+      tags: [Domains]
+      operationId: getDomain
+      parameters:
+        - $ref: '#/components/parameters/IfNoneMatch'
+      responses:
+        '200':
+          description: Domain, its owners, delegations, and what it directly contains.
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DomainDetail'}
+        '304': {description: The supplied ETag is current.}
+        '404': {$ref: '#/components/responses/Problem'}
+    patch:
+      tags: [Domains]
+      operationId: patchDomain
+      description: >-
+        Retires or restores a domain. Only an empty domain can be retired,
+        unless retire_contents is true: then everything inside is retired too.
+        Preview that with GET /impact?domain=. Retiring ends the domain's
+        owners and delegations; restoring brings the domain back empty.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: {$ref: '#/components/schemas/DomainPatch'}
+      responses:
+        '200':
+          description: Updated domain.
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Domain'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+  /groups:
+    get:
+      tags: [Groups]
+      operationId: listGroups
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200':
+          description: A page of groups.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [groups, next_page_token]
+                properties:
+                  groups: {type: array, items: {$ref: '#/components/schemas/Group'}}
+                  next_page_token: {$ref: '#/components/schemas/NextPageToken'}
+        '400': {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [Groups]
+      operationId: createGroup
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/GroupCreate'}
+      responses:
+        '201':
+          description: Group created, or the original response replayed.
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Group'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '413': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+  /groups/{group}:
+    parameters:
+      - $ref: '#/components/parameters/GroupName'
+    get:
+      tags: [Groups]
+      operationId: getGroup
+      parameters:
+        - $ref: '#/components/parameters/IfNoneMatch'
+      responses:
+        '200':
+          description: The base group resource.
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Group'}
+        '304': {description: The supplied ETag is current.}
+        '404': {$ref: '#/components/responses/Problem'}
+    patch:
+      tags: [Groups]
+      operationId: patchGroup
+      description: >-
+        Changes text, request settings, or the domain (a move). Disabled keeps
+        members and links for later. Retired ends every membership and link;
+        status active restores a retired group, empty, with the same name and
+        GID. Preview disabling or retiring with GET /impact?group=. Only root
+        owners change self_service_password_reset; anyone else gets 403 for
+        a different value.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: {$ref: '#/components/schemas/GroupPatch'}
+      responses:
+        '200':
+          description: Updated group.
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Group'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+  /groups/{group}/memberships:
+    parameters:
+      - $ref: '#/components/parameters/GroupName'
+    get:
+      tags: [Memberships]
+      operationId: listGroupMemberships
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200': {$ref: '#/components/responses/UserReferencePage'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /groups/{group}/memberships/{username}:
+    parameters:
+      - $ref: '#/components/parameters/GroupName'
+      - $ref: '#/components/parameters/Username'
+    put:
+      tags: [Memberships]
+      operationId: putGroupMembership
+      responses:
+        '201': {$ref: '#/components/responses/LinkCreated'}
+        '204': {$ref: '#/components/responses/LinkNoOp'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [Memberships]
+      operationId: deleteGroupMembership
+      responses:
+        '204': {$ref: '#/components/responses/LinkNoOp'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+  /groups/{group}/granted-groups:
+    parameters:
+      - $ref: '#/components/parameters/GroupName'
+    get:
+      tags: [Grants]
+      operationId: listGroupGrants
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200': {$ref: '#/components/responses/GroupReferencePage'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /groups/{group}/granted-groups/{granted_group}:
+    parameters:
+      - $ref: '#/components/parameters/GroupName'
+      - $ref: '#/components/parameters/GrantedGroupName'
+    put:
+      tags: [Grants]
+      operationId: putGroupGrant
+      responses:
+        '201': {$ref: '#/components/responses/LinkCreated'}
+        '204': {$ref: '#/components/responses/LinkNoOp'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [Grants]
+      operationId: deleteGroupGrant
+      responses:
+        '204': {$ref: '#/components/responses/LinkNoOp'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+  /roles:
+    get:
+      tags: [Roles]
+      operationId: listRoles
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200':
+          description: A page of roles.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [roles, next_page_token]
+                properties:
+                  roles: {type: array, items: {$ref: '#/components/schemas/Role'}}
+                  next_page_token: {$ref: '#/components/schemas/NextPageToken'}
+        '400': {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [Roles]
+      operationId: createRole
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RoleCreate'}
+      responses:
+        '201':
+          description: Role created, or the original response replayed.
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Role'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '413': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+  /roles/{role}:
+    parameters:
+      - $ref: '#/components/parameters/RoleName'
+    get:
+      tags: [Roles]
+      operationId: getRole
+      parameters:
+        - $ref: '#/components/parameters/IfNoneMatch'
+      responses:
+        '200':
+          description: The base role resource.
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Role'}
+        '304': {description: The supplied ETag is current.}
+        '404': {$ref: '#/components/responses/Problem'}
+    patch:
+      tags: [Roles]
+      operationId: patchRole
+      description: As for groups. Preview disabling or retiring with GET /impact?role=.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: {$ref: '#/components/schemas/CatalogPatch'}
+      responses:
+        '200':
+          description: Updated role.
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Role'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+  /roles/{role}/assignments:
+    parameters:
+      - $ref: '#/components/parameters/RoleName'
+    get:
+      tags: [Assignments]
+      operationId: listRoleUserAssignments
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200': {$ref: '#/components/responses/UserReferencePage'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /roles/{role}/assignments/{username}:
+    parameters:
+      - $ref: '#/components/parameters/RoleName'
+      - $ref: '#/components/parameters/Username'
+    put:
+      tags: [Assignments]
+      operationId: putRoleUserAssignment
+      responses:
+        '201': {$ref: '#/components/responses/LinkCreated'}
+        '204': {$ref: '#/components/responses/LinkNoOp'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [Assignments]
+      operationId: deleteRoleUserAssignment
+      responses:
+        '204': {$ref: '#/components/responses/LinkNoOp'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+  /roles/{role}/granted-groups:
+    parameters:
+      - $ref: '#/components/parameters/RoleName'
+    get:
+      tags: [Grants]
+      operationId: listRoleGroupGrants
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200': {$ref: '#/components/responses/GroupReferencePage'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /roles/{role}/granted-groups/{granted_group}:
+    parameters:
+      - $ref: '#/components/parameters/RoleName'
+      - $ref: '#/components/parameters/GrantedGroupName'
+    put:
+      tags: [Grants]
+      operationId: putRoleGroupGrant
+      responses:
+        '201': {$ref: '#/components/responses/LinkCreated'}
+        '204': {$ref: '#/components/responses/LinkNoOp'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [Grants]
+      operationId: deleteRoleGroupGrant
+      responses:
+        '204': {$ref: '#/components/responses/LinkNoOp'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+  /password-rules:
+    get:
+      tags: [Password rules]
+      operationId: getPasswordRules
+      description: >-
+        The password rules for every person. Service accounts get generated
+        passwords instead. Besides these values, every password needs an
+        uppercase and a lowercase letter, a number and a special character,
+        and may not be a common password. The ETag names the revision and
+        ldap_status, such as "password_rules-4.applied", so it changes when
+        LDAP catches up.
+      parameters:
+        - $ref: '#/components/parameters/IfNoneMatch'
+      responses:
+        '200':
+          description: The current rules.
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PasswordRules'}
+        '304': {description: The supplied ETag is current.}
+    patch:
+      tags: [Password rules]
+      operationId: patchPasswordRules
+      description: >-
+        Changes the rules for everyone. Needs a root owner. Grant applies the
+        new rules to LDAP within ten seconds; ldap_status reports it. If-Match
+        compares only the revision, so an ETag from before ldap_status changed
+        is still accepted.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: {$ref: '#/components/schemas/PasswordRulesPatch'}
+      responses:
+        '200':
+          description: The updated rules.
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PasswordRules'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+  /services:
+    get:
+      tags: [Services]
+      operationId: listServices
+      description: >-
+        Services are what people see in My account: something they use, where
+        to find it, and the roles they can request for it.
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200':
+          description: A page of services.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [services, next_page_token]
+                properties:
+                  services: {type: array, items: {$ref: '#/components/schemas/Service'}}
+                  next_page_token: {$ref: '#/components/schemas/NextPageToken'}
+        '400': {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [Services]
+      operationId: createService
+      description: Owners of the domain create services in it.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceCreate'}
+      responses:
+        '201':
+          description: Service created, or the original response replayed.
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Service'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '413': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+  /services/{service}:
+    parameters:
+      - $ref: '#/components/parameters/ServiceName'
+    get:
+      tags: [Services]
+      operationId: getService
+      parameters:
+        - $ref: '#/components/parameters/IfNoneMatch'
+      responses:
+        '200':
+          description: The service.
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Service'}
+        '304': {description: The supplied ETag is current.}
+        '404': {$ref: '#/components/responses/Problem'}
+    patch:
+      tags: [Services]
+      operationId: patchService
+      description: >-
+        Changes, moves, disables or enables a service. A disabled service is
+        hidden from My account; it takes no access away.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: {$ref: '#/components/schemas/ServicePatch'}
+      responses:
+        '200':
+          description: Updated service.
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Service'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '412': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+        '428': {$ref: '#/components/responses/Problem'}
+  /services/{service}/roles/{role}:
+    parameters:
+      - $ref: '#/components/parameters/ServiceName'
+      - $ref: '#/components/parameters/RoleName'
+    put:
+      tags: [Services]
+      operationId: putServiceRole
+      description: >-
+        Offers a requestable role in the service. The role must be in the
+        service's domain or a domain below it.
+      responses:
+        '201': {$ref: '#/components/responses/LinkCreated'}
+        '204': {$ref: '#/components/responses/LinkNoOp'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [Services]
+      operationId: deleteServiceRole
+      description: Stops offering the role in the service. Nobody loses the role.
+      responses:
+        '204': {$ref: '#/components/responses/LinkNoOp'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+  /services/{service}/history:
+    parameters:
+      - $ref: '#/components/parameters/ServiceName'
+    get:
+      tags: [History]
+      operationId: listServiceHistory
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200': {description: History directly involving this service, visible to an actor who administers it, content: {application/json: {schema: {$ref: '#/components/schemas/EntityHistoryPage'}}}}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /users/{username}/service-password:
+    parameters:
+      - $ref: '#/components/parameters/Username'
+    get:
+      tags: [Service passwords]
+      operationId: getServicePassword
+      description: >-
+        Whether Grant keeps the service account's password and whether LDAP
+        has it. Never contains the password.
+      responses:
+        '200': {description: The password's state, content: {application/json: {schema: {$ref: '#/components/schemas/ServicePassword'}}}}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+  /users/{username}/service-password/reveal:
+    parameters:
+      - $ref: '#/components/parameters/Username'
+    post:
+      tags: [Service passwords]
+      operationId: revealServicePassword
+      description: >-
+        Returns the password LDAP has for an active service account. Needs
+        manage_service_passwords in the account's domain; owners have it.
+        It can be called again at any time, and each call is recorded in the
+        history before the password is returned. The request has no body.
+      responses:
+        '200':
+          description: The password. The response is marked no-store.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServicePasswordReveal'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409':
+          description: >-
+            Grant keeps no password for the account, LDAP hasn't got the
+            newest one yet, or the account is disabled or retired.
+          content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
+        '422': {$ref: '#/components/responses/Problem'}
+        '503':
+          description: Grant has no service-account encryption key, or not the one the password was encrypted with.
+          content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
+  /users/{username}/service-password/changes:
+    parameters:
+      - $ref: '#/components/parameters/Username'
+    post:
+      tags: [Service passwords]
+      operationId: changeServicePassword
+      description: >-
+        Makes a new password for an active service account. LDAP gets it at
+        the next sync; until then the old password still works and neither
+        can be revealed. Needs manage_service_passwords. The request has no
+        body, and the response never contains the password.
+      responses:
+        '202':
+          description: The new password waits for the next LDAP sync.
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServicePassword'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409':
+          description: A new password already waits for LDAP, or the account is disabled or retired.
+          content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
+        '422': {$ref: '#/components/responses/Problem'}
+        '503':
+          description: Grant has no service-account encryption key.
+          content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
+  /users/{username}/password-resets:
+    parameters:
+      - $ref: '#/components/parameters/Username'
+    post:
+      tags: [Users]
+      operationId: sendPasswordReset
+      description: >-
+        Emails an active person a link to set a new password, verified address
+        or not; using the link also verifies the address. Nobody else chooses
+        the password. The link works for 24 hours and replaces earlier ones.
+        Needs manage_users. At most one email a minute and five an hour go to
+        a person. The request has no body. Refused with 409 when a group
+        turns self-service password reset off for the person; the detail
+        names the groups and how the person gets them. Make them a link with
+        POST /users/{username}/reset-links instead.
+      responses:
+        '202':
+          description: The link is being sent.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PasswordReset'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409':
+          description: >-
+            Not an active person, self-service password reset is off for them,
+            a password change is on hold, or too many emails were sent.
+          content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
+        '503':
+          description: Set-password emails are not enabled, or the person's LDAP entry is not ready.
+          content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
+  /users/{username}/reset-links:
+    parameters:
+      - $ref: '#/components/parameters/Username'
+    post:
+      tags: [Users]
+      operationId: makeResetLink
+      description: >-
+        Makes an active person a single-use link to set a new password and
+        returns it, once, for the caller to hand over in person or over a
+        channel they trust. Grant never emails it, stores only its digest
+        and never logs it; the response is no-store. It works for 30
+        minutes, replaces earlier unused links (emailed or not), and opening
+        it does not confirm the person's email address. It works whether or
+        not self-service password reset is off for the person, and needs no
+        email address. A confirmed address gets a notice, without the link,
+        that it was made; the person's history records who made it. Needs
+        the same rights as POST /users/{username}/password-resets. The
+        request has no body.
+      responses:
+        '201':
+          description: The link, shown this once.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PasswordResetLink'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409':
+          description: Not an active person, or a password change is on hold.
+          content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
+        '503':
+          description: Selfservice is not enabled, or the person's LDAP entry or the password rules are not ready.
+          content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
+  /users/{username}/email-verifications:
+    parameters:
+      - $ref: '#/components/parameters/Username'
+    post:
+      tags: [Users]
+      operationId: sendEmailVerification
+      description: >-
+        Emails an active person a link to verify their current address: they
+        sign in and confirm, and their password stays. Refused while the
+        address is verified or a link is still waiting (24 hours). Needs
+        manage_users. The request has no body.
+      responses:
+        '202':
+          description: The verification link is being sent.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EmailVerification'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409':
+          description: Not an active person, already verified, or a link is waiting.
+          content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
+        '503':
+          description: Verification emails are not enabled.
+          content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
+  /delegations:
+    post:
+      tags: [Delegations]
+      operationId: createDelegation
+      description: >-
+        Gives the holders of a role some actions in a domain and every domain
+        below it, or only on the listed groups and roles. Owners of the domain
+        create delegations.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DelegationCreate'}
+      responses:
+        '201':
+          description: Delegation created, or the original response replayed.
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Delegation'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+  /delegations/{delegation}:
+    parameters:
+      - $ref: '#/components/parameters/DelegationID'
+    get:
+      tags: [Delegations]
+      operationId: getDelegation
+      responses:
+        '200':
+          description: The delegation; ended_at is set once it has ended.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Delegation'}
+        '404': {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [Delegations]
+      operationId: endDelegation
+      description: Ends the delegation. It stays readable for history.
+      responses:
+        '204': {description: The delegation has ended.}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /impact:
+    get:
+      tags: [Domains]
+      operationId: previewImpact
+      description: >-
+        Who loses what if one user, group, role, or domain (with everything
+        inside it) were disabled or retired now. Give exactly one parameter.
+      parameters:
+        - {name: user, in: query, schema: {$ref: '#/components/schemas/CanonicalName'}}
+        - {name: group, in: query, schema: {$ref: '#/components/schemas/GroupName'}}
+        - {name: role, in: query, schema: {$ref: '#/components/schemas/RoleName'}}
+        - {name: domain, in: query, schema: {$ref: '#/components/schemas/DomainPath'}}
+      responses:
+        '200':
+          description: The access each user would lose.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Impact'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /access-requests:
+    get:
+      tags: [Access requests]
+      operationId: listVisibleAccessRequests
+      description: >-
+        Lists the requests the caller made, the requests for the caller, the
+        requests the caller may approve, or all of them for root owners.
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+        - name: view
+          in: query
+          description: approvals lists only the pending requests waiting for the caller's decision.
+          schema: {type: string, enum: [approvals]}
+      responses:
+        '200':
+          description: A page of visible access requests.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_requests, next_page_token]
+                properties:
+                  access_requests: {type: array, items: {$ref: '#/components/schemas/AccessRequest'}}
+                  next_page_token: {$ref: '#/components/schemas/NextPageToken'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+    post:
+      tags: [Access requests]
+      operationId: createAccessRequest
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AccessRequestCreate'}
+      responses:
+        '201':
+          description: Access request created, or the same request replayed.
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccessRequest'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '413': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+  /access-requests/{request_id}:
+    parameters:
+      - $ref: '#/components/parameters/RequestID'
+    get:
+      tags: [Access requests]
+      operationId: getAccessRequest
+      description: Visible to the requester, the subject, everyone who may approve it, and root owners.
+      responses:
+        '200':
+          description: A visible access request.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccessRequest'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /access-requests/{request_id}/decisions:
+    parameters:
+      - $ref: '#/components/parameters/RequestID'
+    post:
+      tags: [Access requests]
+      operationId: decideAccessRequest
+      description: >-
+        Records the caller's decision. Owners of the target's domain or a domain
+        above, and holders of approve_requests there, may decide; nobody
+        decides a request they made or that is for them. One rejection ends
+        the request; enough approvals give the access.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ApprovalDecisionCreate'}
+      responses:
+        '200':
+          description: Updated access request. An exact repeated decision is a successful replay.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccessRequest'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '413': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+  /access-requests/{request_id}/cancellation:
+    parameters:
+      - $ref: '#/components/parameters/RequestID'
+    post:
+      tags: [Access requests]
+      operationId: cancelAccessRequest
+      description: The requester withdraws a pending request, or someone who may approve it cancels it.
+      responses:
+        '200':
+          description: The cancelled request.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccessRequest'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque 256-bit token
+  parameters:
+    Username:
+      name: username
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/CanonicalName'}
+    GroupName:
+      name: group
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/GroupName'}
+    GrantedGroupName:
+      name: granted_group
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/GroupName'}
+    RoleName:
+      name: role
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/RoleName'}
+    ServiceName:
+      name: service
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/CanonicalName'}
+    DomainPath:
+      name: domain
+      in: path
+      required: true
+      description: The domain's path, such as customer1/kubernetes. The root domain's path is empty.
+      schema: {$ref: '#/components/schemas/DomainPath'}
+    DelegationID:
+      name: delegation
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    PageSize:
+      name: page_size
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    PageToken:
+      name: page_token
+      in: query
+      schema: {type: string}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: {type: string, pattern: '^[A-Za-z0-9._:/-]{1,255}$'}
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      schema: {type: string}
+    IfNoneMatch:
+      name: If-None-Match
+      in: header
+      schema: {type: string}
+    RequestID:
+      name: request_id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+  headers:
+    ETag:
+      description: Strong validator for the base resource.
+      schema: {type: string}
+    Location:
+      description: Canonical URI of the created resource.
+      schema: {type: string}
+  responses:
+    AuthenticationRequired:
+      description: Missing or invalid bearer credential.
+      headers:
+        WWW-Authenticate:
+          schema: {type: string, const: 'Bearer realm="grant"'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+    Problem:
+      description: RFC 9457 problem details. The status is operation-specific.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+    LinkCreated:
+      description: The active link was created. The response has no body.
+      headers:
+        Location: {$ref: '#/components/headers/Location'}
+    LinkNoOp:
+      description: The requested link state already held, or DELETE ended it. No body.
+    UserReferencePage:
+      description: A page of direct user references.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [users, next_page_token]
+            properties:
+              users: {type: array, items: {$ref: '#/components/schemas/UserReference'}}
+              next_page_token: {$ref: '#/components/schemas/NextPageToken'}
+    GroupReferencePage:
+      description: A page of direct group references.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [groups, next_page_token]
+            properties:
+              groups: {type: array, items: {$ref: '#/components/schemas/NamedReference'}}
+              next_page_token: {$ref: '#/components/schemas/NextPageToken'}
+  schemas:
+    CanonicalName:
+      type: string
+      pattern: '^[a-z0-9][a-z0-9._-]{0,62}$'
+    DomainName:
+      type: string
+      pattern: '^[a-z0-9][a-z0-9._-]{0,62}$'
+    DomainPath:
+      type: string
+      description: Domain names from the top, joined by slashes. Empty for the root domain.
+      pattern: '^$|^[a-z0-9][a-z0-9._-]{0,62}(/[a-z0-9][a-z0-9._-]{0,62}){0,4}$'
+    GroupName:
+      description: Unique among all groups. It is also the LDAP and Linux group name.
+      type: string
+      pattern: '^g_[a-z0-9][a-z0-9._-]{0,29}$'
+    RoleName:
+      description: Unique among all roles.
+      type: string
+      pattern: '^r_[a-z0-9][a-z0-9._-]{0,60}$'
+    RoleOrGroupName:
+      type: string
+      description: The prefix must agree with the sibling type property.
+      pattern: '^(g_[a-z0-9][a-z0-9._-]{0,29}|r_[a-z0-9][a-z0-9._-]{0,60})$'
+    UID:
+      type: string
+      format: uuid
+      readOnly: true
+    Lifecycle:
+      type: string
+      enum: [active, disabled, retired]
+    NextPageToken:
+      oneOf:
+        - type: string
+        - type: 'null'
+    PersonName:
+      description: >-
+        One line of at most 256 characters, saved in Unicode NFC. Refused with
+        422 when it holds characters that aren't shown as themselves, such as
+        text direction controls, zero-width characters or private-use
+        characters.
+      type: string
+      minLength: 1
+    UserCreate:
+      type: object
+      additionalProperties: false
+      required: [type, username, display_name]
+      properties:
+        type: {type: string, const: user}
+        username: {$ref: '#/components/schemas/CanonicalName'}
+        domain:
+          description: >-
+            A service account's domain, whose owners may see its password.
+            Empty or omitted for the root domain. People belong to no domain,
+            so for them it must be empty or omitted.
+          type: string
+        display_name: {$ref: '#/components/schemas/PersonName'}
+        email:
+          description: >-
+            Required and valid for people; empty or null for service accounts.
+            Refused with 409 when another person has confirmed it.
+          oneOf: [{type: string}, {type: 'null'}]
+        kind: {$ref: '#/components/schemas/UserKind'}
+        surname:
+          description: >-
+            Written to LDAP as sn; the username is used when empty. The same
+            rules as display_name apply, except that it may be empty.
+          type: string
+        uid_number:
+          description: >-
+            Linux UID. Omit it and Grant allocates the next number above every
+            number ever used. Give it only to keep an existing account's UID;
+            only root owners may, and others get 403.
+          $ref: '#/components/schemas/POSIXIDNumber'
+        home_directory:
+          description: Defaults to /home/<username> for people and /nonexistent for service accounts.
+          $ref: '#/components/schemas/AbsolutePath'
+        login_shell:
+          description: Defaults to /bin/bash for people and /sbin/nologin for service accounts.
+          $ref: '#/components/schemas/AbsolutePath'
+        send_password_link:
+          description: >-
+            Emails a new person a link to set their password, in the same
+            transaction as the creation, so a replay never sends it twice. The
+            link works once, for 24 hours. Grant emails nobody otherwise; send a
+            link later with POST /users/{username}/password-resets. Only for
+            people, and only when selfservice_ui is configured.
+          type: boolean
+          default: false
+    UserKind:
+      description: >-
+        person accounts live below the people base in LDAP, service accounts
+        below the service-account base. The kind never changes.
+      type: string
+      enum: [person, service]
+      default: person
+    POSIXIDNumber:
+      description: A Linux UID or GID. It never changes and is never reused.
+      type: integer
+      minimum: 1000
+      maximum: 2147483646
+      not: {const: 65534}
+    AbsolutePath:
+      type: string
+      pattern: '^/'
+      maxLength: 255
+    DomainCreate:
+      type: object
+      additionalProperties: false
+      required: [type, name, display_name]
+      properties:
+        type: {type: string, const: domain}
+        parent:
+          description: Empty or omitted for the root domain.
+          type: string
+        name: {$ref: '#/components/schemas/DomainName'}
+        display_name: {type: string, minLength: 1}
+        description: {type: string}
+        owners:
+          description: Usernames. Without any, the owners above run the domain.
+          type: array
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/CanonicalName'}
+    GroupCreate:
+      type: object
+      additionalProperties: false
+      required: [type, name, display_name]
+      properties:
+        type: {type: string, const: group}
+        name: {$ref: '#/components/schemas/GroupName'}
+        domain:
+          description: Empty or omitted for the root domain.
+          type: string
+        display_name: {type: string, minLength: 1}
+        description:
+          oneOf: [{type: string}, {type: 'null'}]
+        gid_number:
+          description: >-
+            Linux GID. Omit it and Grant allocates the next number above every
+            number ever used. Give it only to keep an existing group's GID;
+            only root owners may, and others get 403.
+          $ref: '#/components/schemas/POSIXIDNumber'
+    PasswordRules:
+      type: object
+      additionalProperties: false
+      required: [type, revision, minimum_length, maximum_length, maximum_age_seconds, history_count, require_special_character, ldap_status]
+      properties:
+        type: {type: string, const: password_rules}
+        revision: {type: integer, format: int64, minimum: 1}
+        minimum_length: {type: integer, minimum: 8, maximum: 64}
+        maximum_length:
+          description: Fixed at 64 characters.
+          type: integer
+        maximum_age_seconds:
+          description: Passwords expire after this long; 0 means never.
+          type: integer
+        history_count:
+          description: How many previous passwords a person may not reuse.
+          type: integer
+          minimum: 0
+          maximum: 24
+        require_special_character:
+          description: Whether a password needs a character other than a letter or digit, such as ! or #. Uppercase, lowercase and a digit are always required.
+          type: boolean
+        ldap_status:
+          description: Whether LDAP has these rules yet.
+          type: string
+          enum: [applied, pending, failed]
+    PasswordRulesPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        minimum_length: {type: integer, minimum: 8, maximum: 64}
+        maximum_age_seconds:
+          description: 0 for never, or 3600 to 31536000.
+          type: integer
+        history_count: {type: integer, minimum: 0, maximum: 24}
+        require_special_character: {type: boolean}
+    Service:
+      type: object
+      additionalProperties: false
+      required: [type, uid, name, domain, display_name, description, url, status, revision, created_at, updated_at, roles]
+      properties:
+        type: {type: string, const: service}
+        uid: {$ref: '#/components/schemas/UID'}
+        name: {$ref: '#/components/schemas/CanonicalName'}
+        domain:
+          description: The domain whose owners edit it; empty for the root domain.
+          type: string
+        display_name: {type: string, minLength: 1}
+        description: {type: string}
+        url:
+          description: Where people use it, or empty.
+          type: string
+        status:
+          description: Only active services appear in My account.
+          type: string
+          enum: [active, disabled]
+        revision: {type: integer, format: int64, minimum: 1}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        roles:
+          description: >-
+            Names of the roles it offers. My account shows those that are
+            active and requestable.
+          type: array
+          items: {$ref: '#/components/schemas/RoleName'}
+    ServiceCreate:
+      type: object
+      additionalProperties: false
+      required: [type, name, display_name]
+      properties:
+        type: {type: string, const: service}
+        name: {$ref: '#/components/schemas/CanonicalName'}
+        domain:
+          description: Empty or omitted for the root domain.
+          type: string
+        display_name: {type: string, minLength: 1}
+        description: {type: string}
+        url:
+          description: An http:// or https:// address, or empty.
+          type: string
+    ServicePatch:
+      type: object
+      additionalProperties: false
+      properties:
+        display_name: {type: string, minLength: 1}
+        description: {type: string}
+        url:
+          description: An http:// or https:// address, or empty.
+          type: string
+        status: {type: string, enum: [active, disabled]}
+        domain:
+          description: Moves it. Empty for the root domain.
+          type: string
+    RoleCreate:
+      type: object
+      additionalProperties: false
+      required: [type, name, display_name]
+      properties:
+        type: {type: string, const: role}
+        name: {$ref: '#/components/schemas/RoleName'}
+        domain:
+          description: Empty or omitted for the root domain.
+          type: string
+        display_name: {type: string, minLength: 1}
+        description:
+          oneOf: [{type: string}, {type: 'null'}]
+    PasswordReset:
+      type: object
+      additionalProperties: false
+      required: [type, username, email]
+      properties:
+        type: {type: string, const: password_reset}
+        username: {$ref: '#/components/schemas/CanonicalName'}
+        email: {type: string, description: The address the link goes to.}
+    PasswordResetLink:
+      type: object
+      additionalProperties: false
+      required: [type, username, link, expires_at, notified]
+      properties:
+        type: {type: string, const: password_reset_link}
+        username: {$ref: '#/components/schemas/CanonicalName'}
+        link:
+          description: >-
+            selfservice_ui.public_url + /reset-password#token=…, the only
+            copy. Hand it to the person; it works once.
+          type: string
+        expires_at: {type: string, format: date-time}
+        notified:
+          description: Whether the person's confirmed address gets a notice, without the link, that it was made.
+          type: boolean
+    EmailVerification:
+      type: object
+      additionalProperties: false
+      required: [type, username, email]
+      properties:
+        type: {type: string, const: email_verification}
+        username: {$ref: '#/components/schemas/CanonicalName'}
+        email: {type: string, description: The address to verify.}
+    ServicePassword:
+      type: object
+      additionalProperties: false
+      required: [type, username, state, created_at, written_at]
+      properties:
+        type: {type: string, const: service_password}
+        username: {$ref: '#/components/schemas/CanonicalName'}
+        state:
+          description: >-
+            none: Grant doesn't know the password. waiting: the first password
+            waits for the next LDAP sync. current: LDAP has the password Grant
+            keeps. changing: a new password waits for the next LDAP sync, and
+            the old one works until then.
+          type: string
+          enum: [none, waiting, current, changing]
+        created_at:
+          description: When the password that is, or will be, in LDAP was made.
+          oneOf: [{type: string, format: date-time}, {type: 'null'}]
+        written_at:
+          description: When LDAP last got the current password; null while it is being written again.
+          oneOf: [{type: string, format: date-time}, {type: 'null'}]
+    ServicePasswordReveal:
+      type: object
+      additionalProperties: false
+      required: [type, username, password, created_at]
+      properties:
+        type: {type: string, const: service_password_reveal}
+        username: {$ref: '#/components/schemas/CanonicalName'}
+        password: {type: string, description: '43 URL-safe characters (256 random bits).'}
+        created_at: {type: string, format: date-time}
+    TargetInput:
+      type: object
+      additionalProperties: false
+      required: [type, name]
+      properties:
+        type: {type: string, enum: [group, role]}
+        name: {$ref: '#/components/schemas/RoleOrGroupName'}
+    Target:
+      type: object
+      additionalProperties: false
+      required: [type, name]
+      properties:
+        type: {type: string, enum: [group, role]}
+        name: {$ref: '#/components/schemas/RoleOrGroupName'}
+        uid: {$ref: '#/components/schemas/UID'}
+    DelegableAction:
+      description: >-
+        manage_users: create, edit, disable, and retire people at the root,
+        or service accounts in a domain. Domain ownership already grants
+        this authority for service accounts in that domain and below.
+        manage_service_passwords: show and change the passwords Grant keeps
+        for service accounts.
+        manage_members: add and remove members of groups and roles.
+        approve_requests: approve and reject requests.
+        manage_catalog: create, edit, move, and retire groups and roles, and
+        what they include.
+        manage_domains: create and retire subdomains.
+      type: string
+      enum: [manage_users, manage_service_passwords, manage_members, approve_requests, manage_catalog, manage_domains]
+    DelegationCreate:
+      type: object
+      additionalProperties: false
+      required: [type, domain, role, actions]
+      properties:
+        type: {type: string, const: delegation}
+        domain:
+          description: Empty for the root domain.
+          type: string
+        role: {$ref: '#/components/schemas/RoleName'}
+        actions:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/DelegableAction'}
+        targets:
+          description: >-
+            Limits the delegation to these groups and roles in the domain or
+            below. Then manage_users and manage_domains are not allowed.
+          type: array
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/TargetInput'}
+        description: {type: string}
+    Delegation:
+      type: object
+      additionalProperties: false
+      required: [type, uid, domain, domain_uid, role, role_uid, actions, targets, description, created_at]
+      properties:
+        type: {type: string, const: delegation}
+        uid: {$ref: '#/components/schemas/UID'}
+        domain: {type: string}
+        domain_uid: {$ref: '#/components/schemas/UID'}
+        role: {$ref: '#/components/schemas/RoleName'}
+        role_uid: {$ref: '#/components/schemas/UID'}
+        actions: {type: array, items: {$ref: '#/components/schemas/DelegableAction'}}
+        targets: {type: array, items: {$ref: '#/components/schemas/Target'}}
+        description: {type: string}
+        created_at: {type: string, format: date-time}
+        ended_at: {type: string, format: date-time}
+    Loss:
+      type: object
+      additionalProperties: false
+      required: [username, type, name]
+      properties:
+        username: {$ref: '#/components/schemas/CanonicalName'}
+        type: {type: string, enum: [group, role]}
+        name: {$ref: '#/components/schemas/RoleOrGroupName'}
+    Impact:
+      type: object
+      additionalProperties: false
+      required: [losses, users]
+      properties:
+        losses: {type: array, items: {$ref: '#/components/schemas/Loss'}}
+        users: {description: How many different users lose something., type: integer}
+    AccessRequestCreate:
+      type: object
+      additionalProperties: false
+      description: Anyone may request a group or role for anyone; subject defaults to the caller.
+      required: [type, target]
+      properties:
+        type: {type: string, const: access_request}
+        subject: {$ref: '#/components/schemas/CanonicalName'}
+        target: {$ref: '#/components/schemas/TargetInput'}
+        reason: {type: string}
+    AccessRequest:
+      type: object
+      additionalProperties: false
+      required: [type, uid, requester, subject, target, reason, status, approvals_required, approvals, created_at, resolved_at]
+      properties:
+        type: {type: string, const: access_request}
+        uid: {$ref: '#/components/schemas/UID'}
+        requester: {$ref: '#/components/schemas/CanonicalName'}
+        subject: {$ref: '#/components/schemas/CanonicalName'}
+        target: {$ref: '#/components/schemas/Target'}
+        reason: {type: string}
+        status: {type: string, enum: [pending, approved, rejected, cancelled]}
+        approvals_required:
+          description: The target's approvals setting when the request was made.
+          type: integer
+          minimum: 1
+        approvals: {type: integer, minimum: 0}
+        created_at: {type: string, format: date-time}
+        resolved_at:
+          oneOf: [{type: string, format: date-time}, {type: 'null'}]
+    ApprovalDecisionCreate:
+      type: object
+      additionalProperties: false
+      required: [type, decision]
+      properties:
+        type: {type: string, const: approval_decision}
+        decision: {type: string, enum: [approve, reject]}
+        reason: {type: string}
+    AuditActor:
+      type: object
+      additionalProperties: false
+      required: [uid, username, display_name]
+      properties:
+        uid: {$ref: '#/components/schemas/UID'}
+        username: {$ref: '#/components/schemas/CanonicalName'}
+        display_name: {type: string}
+    AuditEntity:
+      type: object
+      additionalProperties: false
+      required: [type, uid, name, display_name, involvement]
+      properties:
+        type: {type: string, enum: [user, group, role, delegation, access_request, domain, service]}
+        uid: {$ref: '#/components/schemas/UID'}
+        name: {type: string}
+        display_name: {type: string}
+        involvement: {type: string}
+    AuditCredential:
+      type: object
+      additionalProperties: false
+      description: >-
+        How the actor authenticated. For an API token, issued_by names who created
+        it; when it differs from the actor, someone else's token was used.
+      required: [type]
+      properties:
+        type: {type: string, enum: [api_token, web_session, builtin_password, ldap_password, oidc, cli, account_session]}
+        uid: {$ref: '#/components/schemas/UID'}
+        name: {type: string}
+        issued_by: {$ref: '#/components/schemas/AuditActor'}
+    AuditEvent:
+      type: object
+      additionalProperties: false
+      required: [type, uid, event_type, occurred_at, source, outcome, actor, credential, summary, entities, details]
+      properties:
+        type: {type: string, const: audit_event}
+        uid: {$ref: '#/components/schemas/UID'}
+        event_type: {type: string}
+        occurred_at: {type: string, format: date-time}
+        source: {type: string, enum: [api, ui, cli, system, unknown, account]}
+        outcome: {type: string, enum: [succeeded, denied]}
+        actor:
+          oneOf: [{$ref: '#/components/schemas/AuditActor'}, {type: 'null'}]
+        credential:
+          oneOf: [{$ref: '#/components/schemas/AuditCredential'}, {type: 'null'}]
+        summary: {type: string}
+        entities: {type: array, items: {$ref: '#/components/schemas/AuditEntity'}}
+        details: {type: object, additionalProperties: {type: string}}
+    EntityHistoryPage:
+      type: object
+      additionalProperties: false
+      required: [history, next_page_token]
+      properties:
+        history: {type: array, items: {$ref: '#/components/schemas/AuditEvent'}}
+        next_page_token: {$ref: '#/components/schemas/NextPageToken'}
+    AuditEventPage:
+      type: object
+      additionalProperties: false
+      required: [audit_events, next_page_token]
+      properties:
+        audit_events: {type: array, items: {$ref: '#/components/schemas/AuditEvent'}}
+        next_page_token: {$ref: '#/components/schemas/NextPageToken'}
+    UserPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        display_name: {$ref: '#/components/schemas/PersonName'}
+        email:
+          description: >-
+            Required and valid for people; empty or null for service accounts.
+            Refused with 409 when another person has confirmed it.
+          oneOf: [{type: string}, {type: 'null'}]
+        surname:
+          oneOf: [{type: string}, {type: 'null'}]
+        home_directory: {$ref: '#/components/schemas/AbsolutePath'}
+        login_shell: {$ref: '#/components/schemas/AbsolutePath'}
+        status:
+          description: active restores a retired user.
+          allOf: [{$ref: '#/components/schemas/Lifecycle'}]
+        domain:
+          description: Moves a service account. Empty for the root domain. People have no domain.
+          type: string
+    CatalogPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        display_name: {type: string, minLength: 1}
+        description:
+          oneOf: [{type: string}, {type: 'null'}]
+        status:
+          description: active restores a retired group or role.
+          allOf: [{$ref: '#/components/schemas/Lifecycle'}]
+        domain:
+          description: Moves it. Empty for the root domain.
+          type: string
+        requestable:
+          description: Whether people may request it.
+          type: boolean
+        approvals_required:
+          description: How many different approvers a request needs.
+          type: integer
+          minimum: 1
+          maximum: 5
+        direct_add:
+          description: >-
+            Whether owners and holders of manage_members may add members
+            directly. When false, it takes requests only.
+          type: boolean
+    GroupPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        display_name: {type: string, minLength: 1}
+        description:
+          oneOf: [{type: string}, {type: 'null'}]
+        status:
+          description: active restores a retired group.
+          allOf: [{$ref: '#/components/schemas/Lifecycle'}]
+        domain:
+          description: Moves it. Empty for the root domain.
+          type: string
+        requestable:
+          description: Whether people may request it.
+          type: boolean
+        approvals_required:
+          description: How many different approvers a request needs.
+          type: integer
+          minimum: 1
+          maximum: 5
+        direct_add:
+          description: >-
+            Whether owners and holders of manage_members may add members
+            directly. When false, it takes requests only.
+          type: boolean
+        self_service_password_reset:
+          description: >-
+            false turns self-service password reset off for everyone who has
+            the group in LDAP: directly, through an including group, or
+            through a role. Only root owners change it.
+          type: boolean
+    DomainPatch:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: {type: string, enum: [active, retired]}
+        retire_contents:
+          description: Also retire everything still inside. Without it, only an empty domain can be retired.
+          type: boolean
+          default: false
+    User:
+      type: object
+      additionalProperties: false
+      required: [type, uid, username, display_name, email, status, revision, created_at, updated_at,
+        kind, surname, uid_number, home_directory, login_shell, domain]
+      properties:
+        type: {type: string, const: user}
+        uid: {$ref: '#/components/schemas/UID'}
+        username: {$ref: '#/components/schemas/CanonicalName'}
+        display_name: {type: string}
+        email:
+          description: A valid address for people; empty for service accounts.
+          type: string
+        status: {$ref: '#/components/schemas/Lifecycle'}
+        revision: {type: integer, format: int64, minimum: 1}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        kind: {$ref: '#/components/schemas/UserKind'}
+        surname: {type: string}
+        uid_number:
+          description: Null only for the break-glass account, which is never written to LDAP.
+          oneOf: [{$ref: '#/components/schemas/POSIXIDNumber'}, {type: 'null'}]
+        home_directory: {type: string}
+        login_shell: {type: string}
+        domain:
+          description: >-
+            A service account's domain, empty for the root domain. Null for
+            people, who belong to no domain.
+          oneOf: [{type: string}, {type: 'null'}]
+    Domain:
+      type: object
+      additionalProperties: false
+      required: [uid, name, path, display_name, description, status, revision, created_at, updated_at, builtin]
+      properties:
+        uid: {$ref: '#/components/schemas/UID'}
+        parent_uid: {$ref: '#/components/schemas/UID'}
+        name:
+          description: Empty only for the root domain.
+          type: string
+        path:
+          description: Empty only for the root domain.
+          type: string
+        display_name: {type: string}
+        description: {type: string}
+        status: {type: string, enum: [active, retired]}
+        revision: {type: integer, format: int64, minimum: 1}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        builtin:
+          description: The root and ldap domains. They can't be retired, and ldap holds only g_ldap_reader.
+          type: boolean
+    DomainResource:
+      type: object
+      additionalProperties: false
+      required: [uid, name, display_name, status]
+      properties:
+        uid: {$ref: '#/components/schemas/UID'}
+        name: {type: string}
+        display_name: {type: string}
+        status: {$ref: '#/components/schemas/Lifecycle'}
+    DomainOwner:
+      type: object
+      additionalProperties: false
+      required: [user_uid, username, since, permanent]
+      properties:
+        user_uid: {$ref: '#/components/schemas/UID'}
+        username: {$ref: '#/components/schemas/CanonicalName'}
+        since: {type: string, format: date-time}
+        permanent:
+          description: The break-glass administrator's root ownership, which cannot end.
+          type: boolean
+    DomainDetail:
+      type: object
+      additionalProperties: false
+      required: [domain, owners, subdomains, users, groups, roles, delegations]
+      properties:
+        domain: {$ref: '#/components/schemas/Domain'}
+        owners: {type: array, items: {$ref: '#/components/schemas/DomainOwner'}}
+        subdomains: {type: array, items: {$ref: '#/components/schemas/Domain'}}
+        users:
+          description: The service accounts in the domain. People belong to no domain.
+          type: array
+          items: {$ref: '#/components/schemas/DomainResource'}
+        groups: {type: array, items: {$ref: '#/components/schemas/DomainResource'}}
+        roles: {type: array, items: {$ref: '#/components/schemas/DomainResource'}}
+        delegations: {type: array, items: {$ref: '#/components/schemas/Delegation'}}
+    Group:
+      type: object
+      additionalProperties: false
+      required: [type, uid, name, domain, display_name, description, status, revision, created_at, updated_at, gid_number,
+        builtin, protected, requestable, approvals_required, direct_add, self_service_password_reset]
+      properties:
+        type: {type: string, const: group}
+        uid: {$ref: '#/components/schemas/UID'}
+        name: {$ref: '#/components/schemas/GroupName'}
+        domain: {type: string}
+        display_name: {type: string}
+        description: {type: string}
+        status: {$ref: '#/components/schemas/Lifecycle'}
+        revision: {type: integer, format: int64, minimum: 1}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        gid_number: {$ref: '#/components/schemas/POSIXIDNumber'}
+        builtin:
+          description: g_iam_user, which every user has automatically. It cannot change.
+          type: boolean
+        protected:
+          description: g_ldap_reader, whose members may read users and groups in the directory, never passwords. Its name, domain and settings are fixed; members change as usual.
+          type: boolean
+        requestable: {type: boolean}
+        approvals_required: {type: integer, minimum: 1, maximum: 5}
+        direct_add: {type: boolean}
+        self_service_password_reset:
+          description: >-
+            Whether the group's members may reset a forgotten password
+            through their mailbox: Forgot password, and the reset links
+            Grant emails. false for privileged groups; their members get a
+            reset link from an administrator instead. Disabled and retired
+            groups turn nothing off.
+          type: boolean
+    Role:
+      type: object
+      additionalProperties: false
+      required: [type, uid, name, domain, display_name, description, status, revision, created_at, updated_at,
+        builtin, requestable, approvals_required, direct_add]
+      properties:
+        type: {type: string, const: role}
+        uid: {$ref: '#/components/schemas/UID'}
+        name: {$ref: '#/components/schemas/RoleName'}
+        domain: {type: string}
+        display_name: {type: string}
+        description: {type: string}
+        status: {$ref: '#/components/schemas/Lifecycle'}
+        revision: {type: integer, format: int64, minimum: 1}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        builtin:
+          description: r_iam_user, which every user has automatically. It cannot change.
+          type: boolean
+        requestable: {type: boolean}
+        approvals_required: {type: integer, minimum: 1, maximum: 5}
+        direct_add: {type: boolean}
+    UserReference:
+      type: object
+      additionalProperties: false
+      required: [uid, username]
+      properties:
+        uid: {$ref: '#/components/schemas/UID'}
+        username: {$ref: '#/components/schemas/CanonicalName'}
+    NamedReference:
+      type: object
+      additionalProperties: false
+      required: [uid, name]
+      properties:
+        uid: {$ref: '#/components/schemas/UID'}
+        name: {$ref: '#/components/schemas/RoleOrGroupName'}
+    PathNode:
+      type: object
+      additionalProperties: false
+      required: [type, name]
+      properties:
+        type: {type: string, enum: [user, group, role]}
+        name: {$ref: '#/components/schemas/CanonicalName'}
+    AccessItem:
+      type: object
+      additionalProperties: false
+      required: [uid, name, direct, path]
+      properties:
+        uid: {$ref: '#/components/schemas/UID'}
+        name: {$ref: '#/components/schemas/CanonicalName'}
+        direct: {type: boolean}
+        path: {type: array, minItems: 1, items: {$ref: '#/components/schemas/PathNode'}}
+    EffectiveRolePage:
+      type: object
+      additionalProperties: false
+      required: [roles, next_page_token]
+      properties:
+        roles: {type: array, items: {$ref: '#/components/schemas/AccessItem'}}
+        next_page_token: {$ref: '#/components/schemas/NextPageToken'}
+    EffectiveGroupPage:
+      type: object
+      additionalProperties: false
+      required: [groups, next_page_token]
+      properties:
+        groups: {type: array, items: {$ref: '#/components/schemas/AccessItem'}}
+        next_page_token: {$ref: '#/components/schemas/NextPageToken'}
+    FieldProblem:
+      type: object
+      additionalProperties: false
+      required: [code, pointer, detail]
+      properties:
+        code: {type: string}
+        pointer: {type: string}
+        detail: {type: string}
+    Problem:
+      type: object
+      required: [type, title, status, detail, instance]
+      properties:
+        type: {type: string, format: uri}
+        title: {type: string}
+        status: {type: integer, minimum: 400, maximum: 599}
+        detail: {type: string}
+        instance: {type: string}
+        errors: {type: array, items: {$ref: '#/components/schemas/FieldProblem'}}

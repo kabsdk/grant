@@ -1,0 +1,108 @@
+# Release checks. Every runner uses disposable PostgreSQL, LDAP and mail
+# fixtures on loopback ports. Mail goes only to local capture fixtures that
+# accept @example.test and never forward (AGENTS.md); no job reaches a real
+# relay, mailbox or directory.
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  POSTGRES_IMAGE: postgres:18
+  OPENLDAP_IMAGE: ghcr.io/genesary/openldap:2.6.15-debian-13
+  DIRECTORY_IMAGE: quay.io/389ds/dirsrv:c9s
+
+jobs:
+  static:
+    name: Format, vet, staticcheck, vulnerabilities
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: go
+        name: Use the Go release the Dockerfile builds with
+        run: echo "version=$(sed -n 's/^FROM golang:\([0-9.]*\)-.*/\1/p' Dockerfile)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+      - name: Whitespace
+        run: git diff --check "$(git hash-object -t tree /dev/null)" HEAD
+      - name: Documentation links
+        run: make docs-check
+
+  tests:
+    name: Full suite with the race detector
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: go
+        run: echo "version=$(sed -n 's/^FROM golang:\([0-9.]*\)-.*/\1/p' Dockerfile)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+      - run: docker pull "$POSTGRES_IMAGE" && docker pull "$OPENLDAP_IMAGE"
+      # Sets GRANT_REQUIRE_INTEGRATION=1: a missing fixture fails, never skips.
+      - run: bash test/account-security.sh -race
+
+  native-password:
+    name: Native passwords against 389 DS
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: go
+        run: echo "version=$(sed -n 's/^FROM golang:\([0-9.]*\)-.*/\1/p' Dockerfile)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+      - run: docker pull "$DIRECTORY_IMAGE"
+      - run: bash test/account-password.sh
+
+  browser:
+    name: Account browser journeys
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: go
+        run: echo "version=$(sed -n 's/^FROM golang:\([0-9.]*\)-.*/\1/p' Dockerfile)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m venv "$RUNNER_TEMP/browser"
+          "$RUNNER_TEMP/browser/bin/pip" install -r test/e2e/requirements.txt
+          "$RUNNER_TEMP/browser/bin/playwright" install --with-deps chromium --only-shell
+      - run: docker pull "$POSTGRES_IMAGE" && docker pull "$DIRECTORY_IMAGE"
+      # The journeys capture mail in memory and refuse every recipient outside example.test.
+      - run: GRANT_BROWSER_PYTHON="$RUNNER_TEMP/browser/bin/python" make test-account-browser
+
+  compose:
+    name: Compose stack
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # The runner's Compose 2.38.2 loses built-image identity after up --build,
+      # so the next plain up unnecessarily recreates Grant.
+      - uses: docker/setup-compose-action@54042514f505b273907334ae2b9cdbb9a0213c1a # v2.4.0
+        with:
+          version: v2.40.3
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m venv "$RUNNER_TEMP/browser"
+          "$RUNNER_TEMP/browser/bin/pip" install -r test/e2e/requirements.txt
+          "$RUNNER_TEMP/browser/bin/playwright" install --with-deps chromium --only-shell
+      # Mailpit is the capture fixture: it accepts only @example.test and has no relay.
+      - run: GRANT_BROWSER_PYTHON="$RUNNER_TEMP/browser/bin/python" make test-compose

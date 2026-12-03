@@ -1,0 +1,897 @@
+<!-- Clickable mockup of Grant's management site in the My account look: an overview of what needs attention,
+     users, groups, roles, services and domains, requests and approvals, password rules and the directory sync.
+     The dashed panel plays the people and systems outside the page. Example data: Alice (root owner), Dave,
+     Erin (no password yet) and Frank (disabled); the services Chat and Monitoring. Nothing here talks to a
+     real Grant. -->
+<title>Grant management</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: the My account look, plus a side navigation of what Grant manages; every kind has a list page
+   and every item a page with its essentials, one action toolbar and tabs. */
+:root {
+  --bg: #f3f5f7; --surface: #ffffff; --surface-2: #edf0f3; --line: #dce2e7; --line-strong: #c3ccd4;
+  --fg: #16202a; --muted: #56626e; --accent: #1a5fc2; --accent-soft: #e3ecf9; --accent-fg: #ffffff;
+  --ink: #17222d; --ink-fg: #e9eff4; --ink-muted: #a7b8c7; --ink-line: #33475a;
+  --good: #1a7a47; --good-soft: #e3f3e9; --warn: #8a5a00; --warn-soft: #fbf1dc; --bad: #b42318; --bad-soft: #fbe7e7;
+  --shadow: 0 10px 34px rgba(15, 24, 33, .16);
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --r: 6px;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0e1317; --surface: #151c22; --surface-2: #1b242b; --line: #29343d; --line-strong: #3a4753;
+  --fg: #dce4ea; --muted: #96a3ae; --accent: #74a3ff; --accent-soft: #1a2a42; --accent-fg: #0e1317;
+  --ink: #0a0e12; --ink-fg: #dce4ea; --ink-muted: #8a9aa7; --ink-line: #26313b;
+  --good: #4fd08a; --good-soft: #12301f; --warn: #efb23a; --warn-soft: #382c14; --bad: #ff7a7a; --bad-soft: #3a1c1e;
+  --shadow: 0 10px 34px rgba(0, 0, 0, .55); color-scheme: dark;
+} }
+:root[data-theme="dark"] {
+  --bg: #0e1317; --surface: #151c22; --surface-2: #1b242b; --line: #29343d; --line-strong: #3a4753;
+  --fg: #dce4ea; --muted: #96a3ae; --accent: #74a3ff; --accent-soft: #1a2a42; --accent-fg: #0e1317;
+  --ink: #0a0e12; --ink-fg: #dce4ea; --ink-muted: #8a9aa7; --ink-line: #26313b;
+  --good: #4fd08a; --good-soft: #12301f; --warn: #efb23a; --warn-soft: #382c14; --bad: #ff7a7a; --bad-soft: #3a1c1e;
+  --shadow: 0 10px 34px rgba(0, 0, 0, .55); color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.55 var(--font-ui); }
+a { color: var(--accent); }
+a:hover { color: var(--fg); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mono, code { font-family: var(--font-mono); font-size: .92em; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+h1 { font-size: 24px; line-height: 1.25; margin: 0; font-weight: 600; text-wrap: balance; }
+h2 { font-size: 15px; margin: 0 0 12px; font-weight: 600; }
+p { margin: 0; }
+
+.top { background: var(--ink); color: var(--ink-fg); }
+.top-in { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; min-height: 52px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; color: var(--ink-fg); text-decoration: none; }
+.brand small { color: var(--ink-muted); font-weight: 400; font-size: 14px; }
+.brand:hover { color: var(--ink-fg); }
+.mark { width: 22px; height: 22px; border-radius: 5px; background: var(--accent); color: var(--accent-fg); display: grid; place-items: center; font-size: 12px; font-weight: 600; }
+.who { margin-left: auto; display: flex; align-items: center; gap: 12px; color: var(--ink-muted); }
+.who .badge { background: var(--ink-line); color: var(--ink-fg); }
+.who button { font: inherit; color: var(--ink-fg); background: transparent; border: 1px solid var(--ink-line); border-radius: var(--r); padding: 5px 12px; cursor: pointer; }
+
+/* The menu lives in the top bar while it fits; on a phone it scrolls sideways instead of wrapping. */
+.mainnav { display: flex; align-items: center; gap: 18px; flex: 1; min-width: 0; }
+.mainnav a, .sys summary { color: var(--ink-muted); text-decoration: none; padding: 14px 0 12px; border-bottom: 2px solid transparent; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+.mainnav a:hover, .sys summary:hover { color: var(--ink-fg); }
+.mainnav a[aria-current="page"], .sys.current summary { color: var(--ink-fg); border-bottom-color: var(--accent); }
+.sys { position: relative; }
+.sys summary { cursor: pointer; list-style: none; }
+.sys summary::-webkit-details-marker { display: none; }
+.sys summary::after { content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg) translateY(-2px); }
+.sys .menu { position: absolute; top: 100%; left: 0; z-index: 15; margin-top: 4px; min-width: 200px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); padding: 6px; display: grid; }
+.sys .menu a { color: var(--fg); padding: 8px 10px; border: 0; border-radius: 5px; }
+.sys .menu a:hover { background: var(--surface-2); color: var(--fg); }
+.sys .menu a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+@media (max-width: 900px) {
+  .mainnav { order: 3; flex-basis: 100%; overflow-x: auto; scrollbar-width: none; }
+  .sys .menu { position: fixed; top: auto; left: auto; }
+}
+.count { font-size: 12px; font-weight: 600; min-width: 20px; text-align: center; padding: 0 6px; border-radius: 999px; background: var(--warn-soft); color: var(--warn); }
+.content { max-width: 1180px; margin: 0 auto; display: grid; gap: 16px; padding-block: 24px 140px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+
+.crumbs { display: flex; gap: 6px; flex-wrap: wrap; color: var(--muted); font-size: 14px; }
+.crumbs a { text-decoration: none; }
+.pagehead { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.pagehead .sub { margin-top: 4px; }
+.sub { color: var(--muted); }
+.toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 20px 22px; min-width: 0; }
+.panel.tight { padding: 0; overflow: hidden; }
+.panel.tight .phead { padding: 16px 20px 0; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+.essentials { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px 24px; }
+.k { color: var(--muted); font-size: 13px; }
+.v { overflow-wrap: anywhere; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.head h2 { margin: 0; }
+.hint { color: var(--muted); font-size: 13.5px; }
+.stack { display: grid; gap: 14px; }
+
+.btn { font: inherit; font-weight: 600; min-height: 38px; padding: 0 14px; border-radius: var(--r); border: 1px solid transparent;
+  background: var(--accent); color: var(--accent-fg); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; text-decoration: none; }
+.btn:hover { color: var(--accent-fg); filter: brightness(1.06); }
+.btn.ghost { background: transparent; color: var(--accent); border-color: var(--line-strong); }
+.btn.quiet { background: transparent; color: var(--muted); border-color: var(--line); font-weight: 500; }
+.btn.danger { background: transparent; color: var(--bad); border-color: var(--line-strong); }
+.btn.ghost:hover, .btn.quiet:hover, .btn.danger:hover { filter: none; color: var(--fg); }
+.btn.small { min-height: 30px; padding: 0 10px; font-size: 13.5px; }
+.btn:disabled { opacity: .45; cursor: not-allowed; filter: none; }
+
+.badge { font-size: 12px; font-weight: 600; padding: 1px 9px; border-radius: 999px; white-space: nowrap; }
+.badge.good { background: var(--good-soft); color: var(--good); }
+.badge.warn { background: var(--warn-soft); color: var(--warn); }
+.badge.bad { background: var(--bad-soft); color: var(--bad); }
+.badge.muted { background: var(--surface-2); color: var(--muted); }
+.badge.info { background: var(--accent-soft); color: var(--accent); }
+.notice { border-radius: var(--r); padding: 11px 14px; background: var(--accent-soft); color: var(--fg); display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.notice.good { background: var(--good-soft); color: var(--good); }
+.notice.bad { background: var(--bad-soft); color: var(--bad); }
+.notice.warn { background: var(--warn-soft); color: var(--warn); }
+.notice button { font: inherit; font-weight: 600; color: inherit; background: none; border: 0; cursor: pointer; }
+
+.tablebox { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 10px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr.link { cursor: pointer; }
+tbody tr.link:hover td { background: var(--surface-2); }
+td a { text-decoration: none; font-weight: 500; }
+
+.tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.tabs button { font: inherit; background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 0 10px; color: var(--muted); cursor: pointer; }
+.tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+.filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+.seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--r); overflow: hidden; }
+.seg button { font: inherit; font-size: 14px; background: transparent; color: var(--muted); border: 0; padding: 5px 12px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line-strong); }
+.seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.search { max-width: 260px; }
+
+form { margin: 0; }
+.field { display: grid; gap: 6px; }
+label { font-weight: 500; }
+input, select { font: inherit; width: 100%; min-height: 40px; padding: 7px 11px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); color: var(--fg); }
+input:focus-visible, select:focus-visible { outline-offset: 0; border-color: var(--accent); }
+.err { color: var(--bad); font-size: 13.5px; min-height: 1.3em; }
+.check { display: flex; align-items: flex-start; gap: 10px; font-weight: 500; }
+.check input { width: 18px; min-height: 18px; margin-top: 3px; flex: none; }
+.inline { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.inline select, .inline input { width: auto; min-width: 200px; flex: 1; }
+.list { list-style: none; margin: 0; padding: 0; }
+.list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.list li:last-child { border-bottom: 0; }
+.attention { display: grid; gap: 10px; }
+.attention a.item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r); text-decoration: none; color: var(--fg); background: var(--surface); }
+.attention a.item:hover { border-color: var(--line-strong); }
+.big { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tree { display: inline-flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.branch { color: var(--line-strong); font-family: var(--font-mono); }
+.explorer { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 760px) { .explorer { grid-template-columns: minmax(0, 1fr); } }
+.dtree, .dtree ul { list-style: none; margin: 0; padding: 0; }
+.dtree ul { padding-left: 16px; border-left: 1px solid var(--line); margin-left: 9px; }
+.dtree summary { list-style: none; cursor: pointer; }
+.dtree summary::-webkit-details-marker { display: none; }
+.entry { font: inherit; font-size: 14px; display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: 0; border-radius: 5px; padding: 5px 8px; color: var(--fg); cursor: pointer; }
+.entry:hover { background: var(--surface-2); }
+.entry[aria-current="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.entry .icon { width: 10px; height: 10px; border-radius: 3px; flex: none; background: var(--line-strong); }
+.entry .icon.person { background: var(--accent); border-radius: 999px; }
+.entry .icon.service { background: var(--muted); border-radius: 999px; }
+.entry .icon.group { background: var(--good); }
+.entry .icon.stray { background: var(--bad); border-radius: 999px; }
+.entry .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eyebrow { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.dn { display: grid; gap: 4px; padding: 10px 12px; background: var(--surface-2); border-radius: var(--r); overflow-wrap: anywhere; }
+.attrs th { text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--muted); font-weight: 500; width: 30%; vertical-align: top; }
+.attrs td code { display: block; overflow-wrap: anywhere; }
+.events { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+.events li { display: flex; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.events li:last-child { border-bottom: 0; }
+.events time { color: var(--muted); min-width: 92px; flex: none; }
+.confirm { border: 1px solid var(--line-strong); background: var(--surface-2); border-radius: var(--r); padding: 14px 16px; display: grid; gap: 10px; }
+
+.mock { position: fixed; z-index: 20; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  width: 330px; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); overflow-y: auto; background: var(--surface-2); border: 1px dashed var(--line-strong);
+  border-radius: var(--r); padding: 10px 12px; display: grid; gap: 8px; font-size: 12.5px; box-shadow: var(--shadow); }
+.mock b { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.mock .acts { display: flex; flex-wrap: wrap; gap: 5px; }
+.mock button { font: inherit; font-size: 12.5px; color: var(--fg); padding: 4px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); cursor: pointer; }
+.mock button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.mock .foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--muted); }
+.mock .hide { border: 0; background: none; color: var(--muted); padding: 0; }
+.mock-open { position: fixed; z-index: 20; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  font: inherit; font-size: 12.5px; padding: 6px 10px; border: 1px dashed var(--line-strong); border-radius: var(--r); background: var(--surface-2); color: var(--muted); cursor: pointer; }
+.toast { position: fixed; z-index: 30; left: 50%; transform: translateX(-50%); bottom: calc(24px + env(safe-area-inset-bottom, 0px)); max-width: calc(100vw - 32px);
+  background: var(--ink); color: var(--ink-fg); padding: 10px 16px; border-radius: var(--r); box-shadow: var(--shadow); }
+@media (max-width: 760px) { .toast { bottom: calc(110px + env(safe-area-inset-bottom, 0px)); } }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+
+<header class="top"><div class="top-in">
+  <a class="brand" href="#home" data-nav="home" aria-label="Grant management overview"><span class="mark" aria-hidden="true">G</span>Grant <small>Management</small></a>
+  <nav class="mainnav" aria-label="Grant">
+    <a href="#users" data-nav="users">Users</a><a href="#groups" data-nav="groups">Groups</a><a href="#roles" data-nav="roles">Roles</a>
+    <a href="#services" data-nav="services">Services</a><a href="#domains" data-nav="domains">Domains</a>
+    <a href="#approvals" data-nav="approvals">Approvals <span class="count" id="approvals-count"></span></a><a href="#requests" data-nav="requests">Requests</a>
+    <details class="sys" id="sys-menu"><summary>System</summary><div class="menu">
+      <a href="#rules" data-nav="rules">Password rules</a><a href="#sync" data-nav="sync">Directory sync</a><a href="#explorer" data-nav="explorer">Directory explorer</a></div></details>
+  </nav>
+  <div class="who"><span class="mono">alice</span><span class="badge">root owner</span><button type="button" data-act="signout">Sign out</button></div>
+</div></header>
+<main class="content" id="main"></main>
+<aside class="mock" id="mock" aria-label="Mockup controls">
+  <b>Mockup: make something happen</b>
+  <div class="acts">
+    <button type="button" data-sim="ask">Dave asks for Dashboard editor</button>
+    <button type="button" data-sim="second">Another owner approves</button>
+    <button type="button" data-sim="erin">Erin sets her password</button>
+  </div>
+  <div class="acts">
+    <button type="button" data-sim="syncfail">The directory sync fails</button>
+    <button type="button" data-sim="syncok">The sync recovers</button>
+    <button type="button" data-sim="drift">Someone edits the rules in 389 DS</button>
+    <button type="button" data-sim="stray">Someone adds uid=mallory in 389 DS</button>
+  </div>
+  <div class="acts">
+    <button type="button" data-theme-pick="auto" aria-pressed="true">Theme: auto</button>
+    <button type="button" data-theme-pick="light" aria-pressed="false">Light</button>
+    <button type="button" data-theme-pick="dark" aria-pressed="false">Dark</button>
+    <button type="button" data-sim="reset">Reset</button>
+  </div>
+  <div class="foot"><span>Example data. Nothing reaches a real Grant.</span><button type="button" class="hide" data-sim="hide">Hide</button></div>
+</aside>
+<button type="button" class="mock-open" id="mock-open" data-sim="show" hidden>Mockup controls</button>
+<div id="toast-root" aria-live="polite"></div>
+
+<script>
+"use strict";
+(() => {
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const slug = (name) => name.replace(/_/g, "-");
+const dslug = (d) => (d === "" ? "root" : d.replace(/\//g, "--"));
+const parentOf = (d) => (d === "" ? null : d.includes("/") ? d.slice(0, d.lastIndexOf("/")) : "");
+const depth = (d) => (d === "" ? 0 : d.split("/").length);
+const leaf = (d) => (d === "" ? "(root)" : d.slice(d.lastIndexOf("/") + 1));
+function ancestors(d) { const out = []; for (let a = parentOf(d); a !== null; a = parentOf(a)) out.push(a); return out; }
+// Owners of a domain also manage everything below it.
+const inherited = (d) => ancestors(d).flatMap((a) => S.domains[a].owners.map((o) => [o, a]));
+const USERNAME = /^[a-z][a-z0-9_]{0,30}$/;
+
+function initial() {
+  return {
+    users: {
+      alice: { kind: "person", name: "Alice Berg", email: "alice@example.org", confirmed: true, hasPassword: true, status: "active", uid: 10000 },
+      dave: { kind: "person", name: "Dave Jensen", email: "dave@example.org", confirmed: true, hasPassword: true, status: "active", uid: 10001 },
+      erin: { kind: "person", name: "Erin Holm", email: "erin@example.org", confirmed: false, hasPassword: false, status: "active", uid: 10002, welcomeSent: "today, 09:12" },
+      frank: { kind: "person", name: "Frank Moe", email: "frank@example.org", confirmed: true, hasPassword: true, status: "disabled", uid: 10003 },
+      u_ldap_reader: { kind: "service", name: "LDAP reader", domain: "ldap", status: "active", uid: 10004, tokens: [] },
+      u_chat_bot: { kind: "service", name: "Chat bot", domain: "chat/bots", status: "active", uid: 10005, tokens: [{ name: "deploy", expires: "1 Feb 2027" }] }
+    },
+    domains: {
+      "": { name: "Root", owners: ["alice"], about: "Everything. Its owners run the whole installation." },
+      ldap: { name: "LDAP", owners: [], builtin: true, about: "Built in. Who may read the directory." },
+      chat: { name: "Chat", owners: [], about: "The team chat." },
+      "chat/bots": { name: "Chat bots", owners: [], about: "Bots that post into Chat rooms." },
+      monitoring: { name: "Monitoring", owners: ["dave"], about: "Dashboards and alerts." },
+      "monitoring/alerts": { name: "Alerts", owners: ["erin"], about: "Who gets paged, and for what." },
+      "monitoring/dashboards": { name: "Dashboards", owners: [], about: "The shared dashboards." }
+    },
+    groups: {
+      g_iam_user: { domain: "", builtin: true, about: "Every active person, automatically.", members: [], includes: [] },
+      g_ldap_reader: { domain: "ldap", builtin: true, about: "Reads users and groups in the directory, never passwords.", members: ["u_ldap_reader"], includes: [] },
+      g_chat_user: { domain: "chat", about: "Signs in to Chat.", members: [], includes: [] },
+      g_chat_admin: { domain: "chat", about: "Manages Chat rooms.", members: ["alice"], includes: ["g_chat_user"] },
+      g_dashboard_viewer: { domain: "monitoring/dashboards", about: "Sees every dashboard.", members: [], includes: [] },
+      g_dashboard_editor: { domain: "monitoring/dashboards", about: "Changes dashboards.", members: [], includes: ["g_dashboard_viewer"] },
+      g_alert_receiver: { domain: "monitoring/alerts", about: "Gets paged when something breaks.", members: ["dave"], includes: [] }
+    },
+    roles: {
+      r_chat_user: { domain: "chat", name: "Chat user", grants: ["g_chat_user"], holders: ["dave", "erin"], approvals: 1, requestable: true },
+      r_dashboard_viewer: { domain: "monitoring/dashboards", name: "Dashboard viewer", grants: ["g_dashboard_viewer"], holders: [], approvals: 1, requestable: true },
+      r_dashboard_editor: { domain: "monitoring/dashboards", name: "Dashboard editor", grants: ["g_dashboard_editor"], holders: [], approvals: 2, requestable: true }
+    },
+    services: {
+      chat: { name: "Chat", domain: "chat", url: "https://chat.example.org", about: "Team chat in the browser and on your phone.", roles: ["r_chat_user"], status: "active" },
+      monitoring: { name: "Monitoring", domain: "monitoring", url: "https://monitoring.example.org", about: "Dashboards for the servers and the apps on them.", roles: ["r_dashboard_viewer", "r_dashboard_editor"], status: "active" }
+    },
+    requests: [
+      { id: "R-1042", who: "dave", target: "r_dashboard_viewer", status: "pending", approvedBy: [], created: "today, 08:40", reason: "I'm on call next week." },
+      { id: "R-1039", who: "erin", target: "r_chat_user", status: "approved", approvedBy: ["alice"], created: "yesterday", reason: "" },
+      { id: "R-1031", who: "frank", target: "r_chat_user", status: "rejected", approvedBy: [], created: "3 Nov", reason: "" }
+    ],
+    rules: { minimum: 12, history: 5, special: true, ldap: "applied" },
+    sync: { status: "succeeded", last: "2 minutes ago", next: "in 58 seconds", error: "", runs: [
+      { at: "16:41", result: "succeeded", note: "No changes" }, { at: "16:40", result: "succeeded", note: "1 membership added" }, { at: "16:39", result: "succeeded", note: "No changes" }] },
+    history: [
+      { at: "16:40", text: "alice approved R-1039: erin got Chat user" },
+      { at: "09:12", text: "alice created erin and sent a welcome email" },
+      { at: "08:40", text: "dave asked for Dashboard viewer" },
+      { at: "yesterday", text: "alice disabled frank" }
+    ]
+  };
+}
+let S = initial();
+let view = "home";
+const ui = { entry: "uid=dave,ou=People,dc=example,dc=org", dfilter: "", userFilter: "all", tab: "access", requestFilter: "all", confirm: null, notice: null, revealed: false };
+
+let toastTimer;
+function toast(message) {
+  $("#toast-root").innerHTML = `<div class="toast" role="status">${esc(message)}</div>`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("#toast-root").innerHTML = ""; }, 3600);
+}
+function go(to) { if (location.hash.slice(1) === to) render(); else location.hash = to; }
+const roleName = (id) => (S.roles[id] ? S.roles[id].name : id);
+const pending = () => S.requests.filter((r) => r.status === "pending");
+const people = () => Object.entries(S.users).filter(([, u]) => u.kind === "person");
+const statusBadge = (s) => s === "active" ? '<span class="badge good">Active</span>' : s === "disabled" ? '<span class="badge warn">Disabled</span>' : `<span class="badge muted">${esc(s)}</span>`;
+const domainLabel = (d) => d === "" ? "(root)" : d;
+const noticeHTML = () => ui.notice ? `<div class="notice ${ui.notice.kind}" role="status"><span>${esc(ui.notice.text)}</span><button type="button" data-act="dismiss">Close</button></div>` : "";
+const crumbs = (...parts) => `<nav class="crumbs" aria-label="Breadcrumb">${parts.map(([text, href]) => href ? `<a href="#${href}">${esc(text)}</a><span aria-hidden="true">/</span>` : `<span aria-current="page">${esc(text)}</span>`).join("")}</nav>`;
+
+// What a user ends up in, and why: Grant writes exactly these groups to LDAP.
+function effective(id) {
+  const user = S.users[id], out = new Map();
+  if (user.status !== "active") return [];
+  const add = (group, why) => {
+    if (out.has(group)) return;
+    out.set(group, why);
+    (S.groups[group].includes || []).forEach((inner) => add(inner, `included by ${group}`));
+  };
+  if (user.kind === "person" && user.status === "active") add("g_iam_user", "every active person");
+  Object.entries(S.groups).forEach(([g, v]) => { if (v.members.includes(id)) add(g, "direct member"); });
+  Object.entries(S.roles).forEach(([r, v]) => { if (v.holders.includes(id)) v.grants.forEach((g) => add(g, `through ${r}`)); });
+  return [...out.entries()];
+}
+
+const VIEWS = {
+  home: () => {
+    const waiting = pending(), noPassword = people().filter(([, u]) => !u.hasPassword && u.status === "active");
+    const syncState = S.sync.status === "succeeded" ? '<span class="badge good">Succeeded</span>' : S.sync.status === "running" ? '<span class="badge info">Running</span>' : '<span class="badge bad">Failed</span>';
+    return `<div class="pagehead"><div><h1 tabindex="-1">Overview</h1><p class="sub">What needs you, and what changed lately.</p></div></div>
+      ${noticeHTML()}
+      <div class="grid">
+        <section class="panel"><h2>Needs you</h2><div class="attention">
+          <a class="item" href="#approvals"><span>Requests waiting for approval</span><span class="big">${waiting.length}</span></a>
+          ${noPassword.map(([id, u]) => `<a class="item" href="#user-${slug(id)}"><span>${esc(u.name)} hasn't chosen a password yet</span><span class="badge warn">Welcome sent ${esc(u.welcomeSent || "")}</span></a>`).join("")}
+          ${S.sync.status === "failed" ? `<a class="item" href="#sync"><span>The directory sync failed: ${esc(S.sync.error)}</span><span class="badge bad">Failed</span></a>` : ""}
+          ${S.stray ? `<a class="item" href="#explorer"><span>LDAP has an entry Grant didn't create: uid=mallory</span><span class="badge bad">Removed at the next sync</span></a>` : ""}
+          ${S.rules.ldap !== "applied" ? `<a class="item" href="#rules"><span>Password rules are being written to 389 DS</span><span class="badge info">Applying</span></a>` : ""}
+        </div></section>
+        <section class="panel"><h2>Directory</h2><div class="stack">
+          <div class="row" style="justify-content: space-between"><span>Last sync ${esc(S.sync.last)}</span>${syncState}</div>
+          <div class="essentials"><div><div class="k">People</div><div class="big">${people().length}</div></div><div><div class="k">Groups</div><div class="big">${Object.keys(S.groups).length}</div></div></div>
+          <a href="#sync">Directory sync</a></div></section>
+      </div>
+      <section class="panel"><h2>Recent changes</h2><ul class="events">${S.history.slice(0, 6).map((e) => `<li><time>${esc(e.at)}</time><span>${esc(e.text)}</span></li>`).join("")}</ul></section>`;
+  },
+
+  users: () => {
+    const rows = Object.entries(S.users).filter(([, u]) => ui.userFilter === "all" || (ui.userFilter === "people" ? u.kind === "person" : u.kind === "service"));
+    return `<div class="pagehead"><div><h1 tabindex="-1">Users</h1><p class="sub">People sign in; service accounts are for applications.</p></div>
+      <div class="toolbar"><a class="btn" href="#user-new">New person</a><button type="button" class="btn ghost" data-act="todo" data-what="New service account">New service account</button></div></div>
+      ${noticeHTML()}
+      <section class="panel tight"><div class="filters"><div class="seg" role="group" aria-label="Show">
+        ${[["all", "All"], ["people", "People"], ["service", "Service accounts"]].map(([k, t]) => `<button type="button" data-filter="${k}" aria-pressed="${ui.userFilter === k}">${t}</button>`).join("")}</div>
+        <label class="sr" for="user-search">Search users</label><input class="search" id="user-search" type="search" placeholder="Search by name or username"></div>
+        <div class="tablebox"><table><thead><tr><th scope="col">Name</th><th scope="col">Username</th><th scope="col">Email or domain</th><th scope="col">Status</th></tr></thead>
+        <tbody>${rows.map(([id, u]) => `<tr class="link" data-href="user-${slug(id)}" data-search="${esc((u.name + " " + id).toLowerCase())}">
+          <td><a href="#user-${slug(id)}">${esc(u.name)}</a></td><td class="mono">${esc(id)}</td>
+          <td>${u.kind === "person" ? `${esc(u.email)} ${u.confirmed ? '<span class="badge good">Confirmed</span>' : '<span class="badge muted">Not confirmed</span>'}` : `<span class="badge info">Service account</span> <span class="mono">${esc(domainLabel(u.domain))}</span>`}</td>
+          <td>${statusBadge(u.status)}${u.kind === "person" && !u.hasPassword ? ' <span class="badge warn">No password yet</span>' : ""}</td></tr>`).join("")}</tbody></table></div></section>`;
+  },
+
+  "user-new": () => `${crumbs(["Users", "users"], ["New person"])}<div class="pagehead"><h1 tabindex="-1">New person</h1></div>
+    <form class="panel stack" id="new-person" novalidate style="max-width: 560px">
+      <div class="field"><label for="np-username">Username</label><input id="np-username" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="alice" maxlength="31" aria-describedby="np-username-help np-username-err">
+        <p class="hint" id="np-username-help">Starts with a lowercase letter, then lowercase letters, digits and underscores, at most 31 characters. It never changes.</p><p class="err" id="np-username-err" aria-live="polite"></p></div>
+      <div class="field"><label for="np-name">Name</label><input id="np-name" autocomplete="off"></div>
+      <div class="field"><label for="np-email">Email address</label><input id="np-email" type="email" autocomplete="off" aria-describedby="np-email-err"><p class="err" id="np-email-err" aria-live="polite"></p></div>
+      <label class="check"><input type="checkbox" id="np-welcome" checked><span>Send a welcome email<br><span class="hint">With a link to choose a password, which also confirms the address. It works once, for 24 hours.</span></span></label>
+      <div class="row"><button class="btn" id="np-create" disabled>Create person</button><a class="btn quiet" href="#users">Cancel</a></div>
+    </form>`,
+
+  user: (id) => {
+    const u = S.users[id];
+    if (!u) return VIEWS.missing();
+    const isPerson = u.kind === "person", active = u.status === "active";
+    const tabs = isPerson ? [["access", "Access"], ["requests", "Requests"], ["history", "History"]] : [["access", "Access"], ["password", "Password and tokens"], ["history", "History"]];
+    if (!tabs.some(([k]) => k === ui.tab)) ui.tab = "access";
+    const mailButton = isPerson && active ? (u.hasPassword
+      ? `<button type="button" class="btn ghost" data-act="mail" data-kind="reset">Send password reset link</button>${!u.confirmed ? '<button type="button" class="btn ghost" data-act="mail" data-kind="verify">Send verification email</button>' : ""}`
+      : '<button type="button" class="btn ghost" data-act="mail" data-kind="welcome">Send welcome email</button>') : "";
+    const toggle = active ? `<button type="button" class="btn danger" data-act="ask-disable">Disable…</button>` : `<button type="button" class="btn ghost" data-act="enable">Enable</button>`;
+    const confirmBox = ui.confirm === "disable" ? `<div class="confirm" role="alertdialog" aria-label="Disable ${esc(id)}"><p><b>Disable ${esc(u.name)}?</b> They're signed out everywhere and can't sign in through LDAP. Their groups and roles stay, so enabling them again gives everything back.</p>
+      <div class="row"><button type="button" class="btn danger" data-act="disable">Disable ${esc(id)}</button><button type="button" class="btn quiet" data-act="cancel-confirm">Keep active</button></div></div>` : "";
+    const groups = Object.entries(S.groups).filter(([, g]) => g.members.includes(id)).map(([g]) => g);
+    const roles = Object.entries(S.roles).filter(([, r]) => r.holders.includes(id)).map(([r]) => r);
+    let body = "";
+    if (ui.tab === "access") body = `<div class="grid">
+      <section class="panel"><div class="head"><h2>Groups</h2><span class="hint">Direct memberships</span></div>
+        ${groups.length ? `<ul class="list">${groups.map((g) => `<li><a class="mono" href="#group-${slug(g)}">${esc(g)}</a><button type="button" class="btn small quiet" data-act="remove-group" data-group="${g}">Remove</button></li>`).join("")}</ul>` : '<p class="hint">None.</p>'}
+        ${active ? `<form class="inline" id="add-group" style="margin-top: 12px"><label class="sr" for="add-group-name">Group</label><select id="add-group-name">${Object.keys(S.groups).filter((g) => !S.groups[g].builtin && !groups.includes(g)).map((g) => `<option>${g}</option>`).join("")}</select><button class="btn small">Add</button></form>` : ""}</section>
+      <section class="panel"><div class="head"><h2>Roles</h2><span class="hint">Each grants groups</span></div>
+        ${roles.length ? `<ul class="list">${roles.map((r) => `<li><span><a href="#role-${slug(r)}">${esc(roleName(r))}</a> <span class="mono hint">${esc(r)}</span></span><button type="button" class="btn small quiet" data-act="remove-role" data-role="${r}">Remove</button></li>`).join("")}</ul>` : '<p class="hint">None.</p>'}
+        ${active ? `<form class="inline" id="add-role" style="margin-top: 12px"><label class="sr" for="add-role-name">Role</label><select id="add-role-name">${Object.keys(S.roles).filter((r) => !roles.includes(r)).map((r) => `<option value="${r}">${esc(roleName(r))}</option>`).join("")}</select><button class="btn small">Add</button></form>` : ""}</section>
+      <section class="panel" style="grid-column: 1 / -1"><div class="head"><h2>Effective access</h2><span class="hint">What Grant writes to LDAP for ${esc(id)}, and why</span></div>
+        <div class="tablebox"><table><thead><tr><th scope="col">Group</th><th scope="col">Why</th></tr></thead><tbody>
+        ${effective(id).map(([g, why]) => `<tr><td><a class="mono" href="#group-${slug(g)}">${esc(g)}</a></td><td class="hint">${esc(why)}</td></tr>`).join("") || '<tr><td colspan="2" class="hint">No groups. A disabled person keeps their links but gets nothing.</td></tr>'}</tbody></table></div></section></div>`;
+    if (ui.tab === "requests") {
+      const mine = S.requests.filter((r) => r.who === id);
+      body = `<section class="panel tight"><div class="tablebox"><table><thead><tr><th scope="col">Request</th><th scope="col">For</th><th scope="col">Status</th><th scope="col">Asked</th></tr></thead><tbody>
+        ${mine.map((r) => `<tr><td class="mono">${r.id}</td><td>${esc(roleName(r.target))}</td><td>${reqBadge(r)}</td><td>${esc(r.created)}</td></tr>`).join("") || '<tr><td colspan="4" class="hint">No requests.</td></tr>'}</tbody></table></div></section>`;
+    }
+    if (ui.tab === "history") body = `<section class="panel"><ul class="events">${S.history.filter((e) => e.text.includes(id)).map((e) => `<li><time>${esc(e.at)}</time><span>${esc(e.text)}</span></li>`).join("") || '<li class="hint">Nothing yet.</li>'}</ul></section>`;
+    if (ui.tab === "password") body = `<div class="grid"><section class="panel stack"><h2>LDAP password</h2>
+        <p class="hint">Grant made it. Applications that sign in as ${esc(id)} use it.</p>
+        <div class="row"><code>${ui.revealed ? "q7Lm-29Xc-fT4k-Vw8p" : "••••-••••-••••-••••"}</code><button type="button" class="btn small ghost" data-act="reveal">${ui.revealed ? "Hide" : "Show"}</button></div>
+        <div class="row"><button type="button" class="btn small quiet" data-act="todo" data-what="Changing a service account's password">Make a new password…</button></div></section>
+      <section class="panel"><h2>API tokens</h2>${u.tokens.length ? `<ul class="list">${u.tokens.map((t) => `<li><span class="mono">${esc(t.name)}</span><span class="hint">expires ${esc(t.expires)}</span></li>`).join("")}</ul>` : '<p class="hint">None.</p>'}
+        <div style="margin-top: 12px"><button type="button" class="btn small ghost" data-act="todo" data-what="New API token">New token</button></div></section></div>`;
+    return `${crumbs(["Users", "users"], [u.name])}
+      <div class="pagehead"><div><h1 tabindex="-1">${esc(u.name)}</h1><p class="sub"><span class="mono">${esc(id)}</span> · ${isPerson ? "Person" : "Service account"} ${statusBadge(u.status)}</p></div>
+        <div class="toolbar"><button type="button" class="btn ghost" data-act="todo" data-what="Editing ${esc(u.name)}">Edit</button>${mailButton}${toggle}</div></div>
+      ${noticeHTML()}${confirmBox}
+      <section class="panel"><div class="essentials">
+        ${isPerson ? `<div><div class="k">Email address</div><div class="v">${esc(u.email)} ${u.confirmed ? '<span class="badge good">Confirmed</span>' : '<span class="badge muted">Not confirmed</span>'}</div></div>
+          <div><div class="k">Password</div><div class="v">${u.hasPassword ? "Set" : `Not chosen yet${u.welcomeSent ? ` · welcome sent ${esc(u.welcomeSent)}` : ""}`}</div></div>`
+        : `<div><div class="k">Domain</div><div class="v"><a class="mono" href="#domain-${dslug(u.domain)}">${esc(domainLabel(u.domain))}</a></div></div>`}
+        <div><div class="k">UID</div><div class="v mono">${u.uid}</div></div>
+        <div><div class="k">Home and shell</div><div class="v mono">${isPerson ? `/home/${esc(id)} · /bin/bash` : "/nonexistent · /sbin/nologin"}</div></div>
+      </div></section>
+      <div class="tabs" role="tablist">${tabs.map(([k, t]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${ui.tab === k}">${t}</button>`).join("")}</div>
+      ${body}`;
+  },
+
+  groups: () => `<div class="pagehead"><div><h1 tabindex="-1">Groups</h1><p class="sub">Applications check groups. Grant writes each member into the group in LDAP.</p></div>
+      <div class="toolbar"><button type="button" class="btn" data-act="todo" data-what="New group">New group</button></div></div>
+    <section class="panel tight"><div class="tablebox"><table><thead><tr><th scope="col">Group</th><th scope="col">Domain</th><th scope="col">Members</th><th scope="col">About</th></tr></thead><tbody>
+      ${Object.entries(S.groups).map(([g, v]) => `<tr class="link" data-href="group-${slug(g)}"><td><a class="mono" href="#group-${slug(g)}">${esc(g)}</a>${v.builtin ? ' <span class="badge muted">Built in</span>' : ""}</td>
+        <td class="mono">${esc(domainLabel(v.domain))}</td><td>${g === "g_iam_user" ? people().filter(([, u]) => u.status === "active").length : groupMembers(g).length}</td><td class="hint">${esc(v.about)}</td></tr>`).join("")}</tbody></table></div></section>`,
+
+  group: (g) => {
+    const v = S.groups[g];
+    if (!v) return VIEWS.missing();
+    const members = groupMembers(g), grantedBy = Object.entries(S.roles).filter(([, r]) => r.grants.includes(g)).map(([r]) => r);
+    return `${crumbs(["Groups", "groups"], [g])}
+      <div class="pagehead"><div><h1 tabindex="-1" class="mono">${esc(g)}</h1><p class="sub">${esc(v.about)}</p></div>
+        <div class="toolbar">${v.builtin ? '<span class="badge muted">Built in: it can\'t be renamed or retired</span>' : '<button type="button" class="btn ghost" data-act="todo" data-what="Editing a group">Edit</button>'}</div></div>
+      <section class="panel"><div class="essentials"><div><div class="k">Domain</div><div class="v"><a class="mono" href="#domain-${dslug(v.domain)}">${esc(domainLabel(v.domain))}</a></div></div>
+        <div><div class="k">Linux GID</div><div class="v mono">${20000 + Object.keys(S.groups).indexOf(g)}</div></div>
+        <div><div class="k">Includes</div><div class="v">${v.includes.length ? v.includes.map((i) => `<a class="mono" href="#group-${slug(i)}">${esc(i)}</a>`).join(", ") : "Nothing"}</div></div>
+        <div><div class="k">Granted by roles</div><div class="v">${grantedBy.length ? grantedBy.map((r) => `<a href="#role-${slug(r)}">${esc(roleName(r))}</a>`).join(", ") : "None"}</div></div></div></section>
+      <section class="panel"><div class="head"><h2>Members in LDAP</h2><span class="hint">Direct, through roles and through included groups</span></div>
+        ${g === "g_iam_user" ? '<p class="hint">Every active person is a member.</p>' : members.length ? `<ul class="list">${members.map(([id, why]) => `<li><span><a href="#user-${slug(id)}">${esc(S.users[id].name)}</a> <span class="mono hint">${esc(id)}</span></span><span class="hint">${esc(why)}</span></li>`).join("")}</ul>` : '<p class="hint">Nobody yet.</p>'}</section>`;
+  },
+
+  roles: () => `<div class="pagehead"><div><h1 tabindex="-1">Roles</h1><p class="sub">A role bundles groups, so people can be given or ask for them in one go.</p></div>
+      <div class="toolbar"><button type="button" class="btn" data-act="todo" data-what="New role">New role</button></div></div>
+    <section class="panel tight"><div class="tablebox"><table><thead><tr><th scope="col">Role</th><th scope="col">Grants</th><th scope="col">Holders</th><th scope="col">Approvals needed</th></tr></thead><tbody>
+      ${Object.entries(S.roles).map(([r, v]) => `<tr class="link" data-href="role-${slug(r)}"><td><a href="#role-${slug(r)}">${esc(v.name)}</a> <span class="mono hint">${esc(r)}</span></td>
+        <td class="mono">${v.grants.map(esc).join(", ")}</td><td>${v.holders.length}</td><td>${v.approvals}</td></tr>`).join("")}</tbody></table></div></section>`,
+
+  role: (r) => {
+    const v = S.roles[r];
+    if (!v) return VIEWS.missing();
+    const offeredBy = Object.entries(S.services).filter(([, s]) => s.roles.includes(r));
+    return `${crumbs(["Roles", "roles"], [v.name])}
+      <div class="pagehead"><div><h1 tabindex="-1">${esc(v.name)}</h1><p class="sub mono">${esc(r)}</p></div><div class="toolbar"><button type="button" class="btn ghost" data-act="todo" data-what="Editing a role">Edit</button></div></div>
+      <section class="panel"><div class="essentials"><div><div class="k">Domain</div><div class="v"><a class="mono" href="#domain-${dslug(v.domain)}">${esc(v.domain)}</a></div></div>
+        <div><div class="k">Grants</div><div class="v">${v.grants.map((g) => `<a class="mono" href="#group-${slug(g)}">${esc(g)}</a>`).join(", ")}</div></div>
+        <div><div class="k">Requests</div><div class="v">${v.requestable ? `Anyone may ask; ${v.approvals} approval${v.approvals === 1 ? "" : "s"} needed` : "Not requestable"}</div></div>
+        <div><div class="k">Offered in</div><div class="v">${offeredBy.length ? offeredBy.map(([id, s]) => `<a href="#service-${id}">${esc(s.name)}</a>`).join(", ") : "No service"}</div></div></div></section>
+      <section class="panel"><div class="head"><h2>Holders</h2></div>
+        ${v.holders.length ? `<ul class="list">${v.holders.map((id) => `<li><span><a href="#user-${slug(id)}">${esc(S.users[id].name)}</a> <span class="mono hint">${esc(id)}</span></span><button type="button" class="btn small quiet" data-act="unassign" data-role="${r}" data-user="${id}">Remove</button></li>`).join("")}</ul>` : '<p class="hint">Nobody yet.</p>'}</section>`;
+  },
+
+  services: () => `<div class="pagehead"><div><h1 tabindex="-1">Services</h1><p class="sub">What people see under Services in My account, and the roles they can ask for there.</p></div>
+      <div class="toolbar"><button type="button" class="btn" data-act="todo" data-what="New service">New service</button></div></div>
+    <div class="grid">${Object.entries(S.services).map(([id, s]) => `<section class="panel stack"><div class="head"><h2><a href="#service-${id}">${esc(s.name)}</a></h2>${statusBadge(s.status)}</div>
+      <p class="hint">${esc(s.about)}</p><p>${s.roles.map((r) => `<span class="badge info">${esc(roleName(r))}</span>`).join(" ")}</p></section>`).join("")}</div>`,
+
+  service: (id) => {
+    const s = S.services[id];
+    if (!s) return VIEWS.missing();
+    const candidates = Object.entries(S.roles).filter(([r, v]) => (v.domain === s.domain || v.domain.startsWith(s.domain + "/")) && !s.roles.includes(r));
+    return `${crumbs(["Services", "services"], [s.name])}
+      <div class="pagehead"><div><h1 tabindex="-1">${esc(s.name)}</h1><p class="sub">${esc(s.about)}</p></div>
+        <div class="toolbar"><a class="btn ghost" href="${esc(s.url)}" rel="noopener noreferrer">Open ${esc(s.name)}</a>${s.status === "active" ? '<button type="button" class="btn danger" data-act="svc-disable">Hide from My account</button>' : '<button type="button" class="btn ghost" data-act="svc-enable">Show in My account</button>'}</div></div>
+      ${noticeHTML()}
+      <section class="panel"><div class="essentials"><div><div class="k">Domain</div><div class="v"><a class="mono" href="#domain-${dslug(s.domain)}">${esc(s.domain)}</a></div></div>
+        <div><div class="k">Address</div><div class="v">${esc(s.url)}</div></div><div><div class="k">In My account</div><div class="v">${s.status === "active" ? "Shown" : "Hidden; nobody loses access"}</div></div></div></section>
+      <section class="panel"><div class="head"><h2>Roles people can ask for</h2><span class="hint">From ${esc(s.domain)} or a domain below it</span></div>
+        <ul class="list">${s.roles.map((r) => `<li><span><a href="#role-${slug(r)}">${esc(roleName(r))}</a> <span class="mono hint">${esc(r)}</span></span><button type="button" class="btn small quiet" data-act="svc-remove" data-role="${r}">Stop offering</button></li>`).join("")}</ul>
+        ${candidates.length ? `<form class="inline" id="svc-add" style="margin-top: 12px"><label class="sr" for="svc-role">Role</label><select id="svc-role">${candidates.map(([r, v]) => `<option value="${r}">${esc(v.name)}</option>`).join("")}</select><button class="btn small">Offer</button></form>` : ""}</section>`;
+  },
+
+  domains: () => `<div class="pagehead"><div><h1 tabindex="-1">Domains</h1><p class="sub">Who manages what. Owners of a domain also manage every domain below it.</p></div>
+      <div class="toolbar"><button type="button" class="btn" data-act="todo" data-what="New domain">New domain</button></div></div>
+    <section class="panel tight"><div class="tablebox"><table><thead><tr><th scope="col">Domain</th><th scope="col">Managed by</th><th scope="col">Contains</th></tr></thead><tbody>
+      ${Object.keys(S.domains).sort().map((d) => { const v = S.domains[d], from = inherited(d);
+        return `<tr class="link" data-href="domain-${dslug(d)}"><td><span class="tree" style="padding-left: ${Math.max(0, depth(d) - 1) * 22}px">${d ? '<span class="branch" aria-hidden="true">└</span>' : ""}<a class="mono" href="#domain-${dslug(d)}">${esc(leaf(d))}</a> <span class="hint">${esc(v.name)}</span>${v.builtin ? ' <span class="badge muted">Built in</span>' : ""}</span></td>
+        <td>${v.owners.map((o) => `<span class="mono">${esc(o)}</span>`).join(", ")}${from.length ? `<span class="hint">${v.owners.length ? " · " : ""}${from.map(([o, a]) => `${esc(o)} from ${esc(domainLabel(a))}`).join(", ")}</span>` : ""}</td>
+        <td class="hint">${contains(d)}</td></tr>`; }).join("")}</tbody></table></div></section>`,
+
+  domain: (d) => {
+    const v = S.domains[d];
+    if (!v) return VIEWS.missing();
+    const candidates = people().filter(([id, u]) => u.status === "active" && !v.owners.includes(id));
+    const children = Object.keys(S.domains).filter((k) => parentOf(k) === d).sort(), from = inherited(d);
+    const path = [["Domains", "domains"], ...ancestors(d).reverse().filter((a) => a !== "").map((a) => [leaf(a), "domain-" + dslug(a)]), [leaf(d)]];
+    return `${crumbs(...path)}
+      <div class="pagehead"><div><h1 tabindex="-1">${esc(v.name)}</h1><p class="sub"><span class="mono">${esc(domainLabel(d))}</span> · ${esc(v.about)}</p></div>
+        <div class="toolbar">${v.builtin ? "" : `<button type="button" class="btn ghost" data-act="todo" data-what="New subdomain">New subdomain</button>`}</div></div>
+      <div class="grid"><section class="panel"><div class="head"><h2>Owners</h2></div>
+        ${v.owners.length ? `<ul class="list">${v.owners.map((o) => `<li><a href="#user-${slug(o)}">${esc(S.users[o].name)}</a>${d === "" && v.owners.length === 1 ? '<span class="hint">The last root owner can\'t be removed</span>' : `<button type="button" class="btn small quiet" data-act="unown" data-domain="${d}" data-user="${o}">Remove</button>`}</li>`).join("")}</ul>` : '<p class="hint">None of its own.</p>'}
+        ${v.builtin ? "" : `<form class="inline" id="add-owner" data-domain="${d}" style="margin-top: 12px"><label class="sr" for="owner-name">Person</label><select id="owner-name">${candidates.map(([id, u]) => `<option value="${id}">${esc(u.name)}</option>`).join("")}</select><button class="btn small">Add owner</button></form>`}
+        ${from.length ? `<div class="head" style="margin-top: 18px"><h2>Also managed by</h2><span class="hint">Owners above it</span></div><ul class="list">${from.map(([o, a]) => `<li><a href="#user-${slug(o)}">${esc(S.users[o].name)}</a><span class="hint">owner of <a class="mono" href="#domain-${dslug(a)}">${esc(domainLabel(a))}</a></span></li>`).join("")}</ul>` : ""}</section>
+      <section class="panel"><h2>In this domain</h2><p class="hint">${contains(d)}</p>
+        ${children.length ? `<div class="head" style="margin-top: 18px"><h2>Subdomains</h2></div><ul class="list">${children.map((c) => `<li><a class="mono" href="#domain-${dslug(c)}">${esc(c)}</a><span class="hint">${esc(S.domains[c].name)}${S.domains[c].owners.length ? ` · owned by ${S.domains[c].owners.map(esc).join(", ")}` : ""}</span></li>`).join("")}</ul>` : ""}</section></div>`;
+  },
+
+  approvals: () => {
+    const waiting = pending();
+    return `<div class="pagehead"><div><h1 tabindex="-1">Approvals</h1><p class="sub">Requests you may decide. Nobody can approve their own request.</p></div></div>
+      ${noticeHTML()}
+      ${waiting.length ? waiting.map((r) => {
+        const role = S.roles[r.target], needed = role.approvals, have = r.approvedBy.length;
+        return `<section class="panel stack"><div class="head"><h2><a href="#user-${slug(r.who)}">${esc(S.users[r.who].name)}</a> asks for ${esc(role.name)}</h2><span class="mono hint">${r.id}</span></div>
+          <p class="hint">Asked ${esc(r.created)} in My account${r.reason ? `: "${esc(r.reason)}"` : ""}. It grants <span class="mono">${role.grants.map(esc).join(", ")}</span>.</p>
+          <div class="row"><span class="badge ${have ? "info" : "warn"}">${have} of ${needed} approval${needed === 1 ? "" : "s"}</span>${r.approvedBy.length ? `<span class="hint">Approved by ${r.approvedBy.map(esc).join(", ")}</span>` : ""}</div>
+          <div class="row">${r.approvedBy.includes("alice") ? '<span class="hint">You approved this; it needs someone else too.</span>' : `<button type="button" class="btn" data-act="approve" data-id="${r.id}">Approve</button><button type="button" class="btn danger" data-act="reject" data-id="${r.id}">Reject</button>`}</div></section>`;
+      }).join("") : '<section class="panel"><p class="hint">Nothing is waiting for you.</p></section>'}`;
+  },
+
+  requests: () => {
+    const rows = S.requests.filter((r) => ui.requestFilter === "all" || r.status === ui.requestFilter);
+    return `<div class="pagehead"><div><h1 tabindex="-1">All requests</h1><p class="sub">Every request for access, decided or not.</p></div>
+        <div class="toolbar"><button type="button" class="btn ghost" data-act="todo" data-what="Asking for access on someone's behalf">Ask on someone's behalf</button></div></div>
+      <section class="panel tight"><div class="filters"><div class="seg" role="group" aria-label="Show">
+        ${[["all", "All"], ["pending", "Waiting"], ["approved", "Approved"], ["rejected", "Rejected"]].map(([k, t]) => `<button type="button" data-rfilter="${k}" aria-pressed="${ui.requestFilter === k}">${t}</button>`).join("")}</div></div>
+        <div class="tablebox"><table><thead><tr><th scope="col">Request</th><th scope="col">Who</th><th scope="col">For</th><th scope="col">Status</th><th scope="col">Asked</th></tr></thead><tbody>
+        ${rows.map((r) => `<tr><td class="mono">${r.id}</td><td><a href="#user-${slug(r.who)}">${esc(S.users[r.who].name)}</a></td><td>${esc(roleName(r.target))}</td><td>${reqBadge(r)}</td><td>${esc(r.created)}</td></tr>`).join("") || '<tr><td colspan="5" class="hint">None.</td></tr>'}</tbody></table></div></section>`;
+  },
+
+  rules: () => {
+    const R = S.rules;
+    const ldap = R.ldap === "applied" ? '<span class="badge good">Applied to 389 DS</span>' : R.ldap === "repairing" ? '<span class="badge warn">Someone changed them in 389 DS: writing them back</span>' : '<span class="badge info">Writing to 389 DS…</span>';
+    return `<div class="pagehead"><div><h1 tabindex="-1">Password rules</h1><p class="sub">For every person's password. They count when someone chooses a password; existing passwords keep working.</p></div>${ldap}</div>
+      ${noticeHTML()}
+      <form class="panel stack" id="rules-form" novalidate style="max-width: 620px">
+        <div class="field"><label for="rule-min">Minimum length</label><input id="rule-min" type="number" min="8" max="64" value="${R.minimum}" aria-describedby="rule-min-help"><p class="hint" id="rule-min-help">8 to 64 characters. Length protects more than anything else here.</p></div>
+        <div class="field"><label for="rule-history">Earlier passwords that can't be reused</label><input id="rule-history" type="number" min="0" max="24" value="${R.history}"><p class="hint">0 to 24.</p></div>
+        <label class="check"><input type="checkbox" id="rule-special"${R.special ? " checked" : ""}><span>Require a special character, such as ! or #<br><span class="hint">NIST no longer recommends rules like this; length and the common-password check do more.</span></span></label>
+        <p class="err" id="rules-err" aria-live="polite"></p>
+        <div class="row"><button class="btn" id="rules-save" disabled>Save</button><span class="hint" id="rules-dirty"></span></div>
+      </form>
+      <section class="panel"><h2>Always required</h2><ul class="list"><li>An uppercase letter (A–Z) and a lowercase letter (a–z)</li><li>A number (0–9)</li><li>No more than 64 characters</li><li>Not a common password</li></ul></section>`;
+  },
+
+  sync: () => {
+    const s = S.sync;
+    const state = s.status === "succeeded" ? '<span class="badge good">Succeeded</span>' : s.status === "running" ? '<span class="badge info">Running</span>' : '<span class="badge bad">Failed</span>';
+    return `<div class="pagehead"><div><h1 tabindex="-1">Directory sync</h1><p class="sub">Every minute Grant makes LDAP match what it holds, and removes what it didn't create.</p></div>
+        <div class="toolbar"><button type="button" class="btn" data-act="run-sync"${s.status === "running" ? " disabled" : ""}>Run now</button></div></div>
+      ${s.status === "failed" ? `<div class="notice bad" role="status"><span>The last run failed: ${esc(s.error)}. LDAP keeps what it had; Grant tries again every minute.</span></div>` : ""}
+      <section class="panel"><div class="essentials"><div><div class="k">Last run</div><div class="v">${esc(s.last)} ${state}</div></div><div><div class="k">Next run</div><div class="v">${esc(s.next)}</div></div>
+        <div><div class="k">Server</div><div class="v mono">ldaps://ldap02.example.org</div></div><div><div class="k">Entries Grant owns</div><div class="v">${Object.keys(S.users).length} users, ${Object.keys(S.groups).length} groups</div></div></div></section>
+      <section class="panel tight"><div class="phead"><h2>Recent runs</h2></div><div class="tablebox"><table><thead><tr><th scope="col">At</th><th scope="col">Result</th><th scope="col">Changes</th></tr></thead><tbody>
+        ${s.runs.map((run) => `<tr><td>${esc(run.at)}</td><td>${run.result === "succeeded" ? '<span class="badge good">Succeeded</span>' : '<span class="badge bad">Failed</span>'}</td><td class="hint">${esc(run.note)}</td></tr>`).join("")}</tbody></table></div></section>`;
+  },
+
+  explorer: () => {
+    const tree = directory(), all = tree.flatMap((c) => [c, ...c.entries]);
+    const selected = ui.entry === "root" ? null : all.find((e) => e.dn === ui.entry) || null;
+    const counts = `${tree[0].entries.length} people · ${tree[1].entries.length} service accounts · ${tree[2].entries.length} groups`;
+    const item = (e) => `<li data-search="${esc((e.label + " " + e.dn).toLowerCase())}"><button type="button" class="entry" data-entry="${esc(e.dn)}" aria-current="${ui.entry === e.dn}"><span class="icon ${e.managed ? e.kind : "stray"}" aria-hidden="true"></span><span class="mono">${esc(e.label)}</span></button></li>`;
+    const inspector = !selected ? `<div class="stack"><div class="head"><div><p class="eyebrow">Connection</p><h2 class="mono" style="margin: 0">ldaps://ldap02.example.org</h2></div><span class="badge good">Connected</span></div>
+        <div class="essentials"><div><div class="k">People</div><div class="v mono">ou=People,${BASE}</div></div><div><div class="k">Service accounts</div><div class="v mono">ou=System,${BASE}</div></div>
+          <div><div class="k">Groups</div><div class="v mono">ou=Groups,${BASE}</div></div><div><div class="k">Entries</div><div class="v">${counts}</div></div></div>
+        <p class="hint">Grant owns these three subtrees. It writes what it holds and removes anything it didn't create. Passwords are never shown.</p></div>`
+      : `<div class="stack"><div class="head"><div><p class="eyebrow">${selected.kind === "container" ? "Container" : selected.kind === "group" ? "Group entry" : selected.kind === "service" ? "Service account entry" : "Person entry"}</p><h2 class="mono" style="margin: 0">${esc(selected.label)}</h2></div>
+          ${selected.kind === "container" ? "" : selected.managed ? '<span class="badge good">Grant manages it</span>' : '<span class="badge bad">Not from Grant: the next sync removes it</span>'}</div>
+        <div class="dn"><span class="k">Distinguished name</span><code>${esc(selected.dn)}</code></div>
+        ${selected.attrs.length ? `<div class="tablebox"><table class="attrs"><thead><tr><th scope="col">Attribute</th><th scope="col">Value</th></tr></thead><tbody>
+          ${selected.attrs.map(([name, values]) => `<tr><th scope="row"><code>${esc(name)}</code></th><td>${values.length ? values.map((v) => `<code>${esc(v)}</code>`).join("") : '<span class="hint">none</span>'}</td></tr>`).join("")}</tbody></table></div>`
+          : `<p class="hint">${selected.entries.length} entr${selected.entries.length === 1 ? "y" : "ies"} below it.</p>`}</div>`;
+    return `<div class="pagehead"><div><h1 tabindex="-1">Directory explorer</h1><p class="sub">The entries in LDAP right now. Read-only.</p></div><div class="toolbar"><a class="btn ghost" href="#sync">Directory sync</a></div></div>
+      ${S.stray ? `<div class="notice bad" role="status"><span>LDAP has an entry Grant didn't create: <span class="mono">${esc(S.stray.dn)}</span>. The next sync removes it.</span></div>` : ""}
+      <div class="explorer">
+        <section class="panel stack" aria-label="Directory tree"><div class="head" style="margin: 0"><h2>Directory tree</h2><span class="hint">${counts}</span></div>
+          <label class="sr" for="dir-filter">Filter entries</label><input id="dir-filter" type="search" placeholder="Filter entries" value="${esc(ui.dfilter || "")}">
+          <ul class="dtree"><li><button type="button" class="entry" data-entry="root" aria-current="${ui.entry === "root"}"><span class="icon" aria-hidden="true"></span><span class="mono">${BASE}</span></button>
+            <ul>${tree.map((c) => `<li data-container><details open><summary class="entry" data-entry="${esc(c.dn)}" aria-current="${ui.entry === c.dn}"><span class="icon" aria-hidden="true"></span><span class="mono">${esc(c.label)}</span></summary><ul>${c.entries.map(item).join("")}</ul></details></li>`).join("")}</ul></li></ul>
+        </section>
+        <section class="panel" aria-live="polite">${inspector}</section>
+      </div>`;
+  },
+
+  missing: () => `<section class="panel"><h1 tabindex="-1">Not found</h1><p class="hint">It may have been removed. <a href="#home">Back to the overview</a></p></section>`
+};
+
+const BASE = "dc=example,dc=org";
+const userDN = (id) => `uid=${id},ou=${S.users[id].kind === "person" ? "People" : "System"},${BASE}`;
+const groupDN = (g) => `cn=${g},ou=Groups,${BASE}`;
+function directory() {
+  const users = (kind) => Object.entries(S.users).filter(([, u]) => u.kind === kind).sort(([a], [b]) => a.localeCompare(b)).map(([id, u]) => ({
+    dn: userDN(id), label: `uid=${id}`, kind, managed: true,
+    attrs: [["objectClass", kind === "person" ? ["top", "inetOrgPerson", "posixAccount", "grantAccount"] : ["top", "account", "posixAccount", "grantAccount"]],
+      ["uid", [id]], ["cn", [u.name]], ...(kind === "person" ? [["sn", [u.name.split(" ").slice(-1)[0]]], ["mail", [u.email]]] : []),
+      ["uidNumber", [String(u.uid)]], ["gidNumber", [String(u.uid)]], ["homeDirectory", [kind === "person" ? `/home/${id}` : "/nonexistent"]],
+      ["loginShell", [kind === "person" ? "/bin/bash" : "/sbin/nologin"]], ...(u.status === "active" ? [] : [["nsAccountLock", ["true"]]]),
+      ["memberOf", effective(id).map(([g]) => groupDN(g))]]
+  }));
+  const people = users("person");
+  if (S.stray) people.push({ dn: S.stray.dn, label: "uid=mallory", kind: "person", managed: false,
+    attrs: [["objectClass", ["top", "inetOrgPerson"]], ["uid", ["mallory"]], ["cn", ["Mallory Test"]], ["mail", ["mallory@example.org"]], ["memberOf", []]] });
+  const groups = Object.keys(S.groups).sort().map((g, i) => ({
+    dn: groupDN(g), label: `cn=${g}`, kind: "group", managed: true,
+    attrs: [["objectClass", ["top", "groupOfNames", "posixGroup"]], ["cn", [g]], ["gidNumber", [String(20000 + Object.keys(S.groups).indexOf(g))]],
+      ["description", [S.groups[g].about]], ["member", Object.keys(S.users).filter((id) => effective(id).some(([x]) => x === g)).map(userDN)]]
+  }));
+  return [
+    { dn: `ou=People,${BASE}`, label: "ou=People", kind: "container", entries: people, attrs: [] },
+    { dn: `ou=System,${BASE}`, label: "ou=System", kind: "container", entries: users("service"), attrs: [] },
+    { dn: `ou=Groups,${BASE}`, label: "ou=Groups", kind: "container", entries: groups, attrs: [] }
+  ];
+}
+
+function groupMembers(g) {
+  return Object.keys(S.users).map((id) => [id, (effective(id).find(([x]) => x === g) || [])[1]]).filter(([, why]) => why);
+}
+function contains(d) {
+  const parts = [];
+  const groups = Object.values(S.groups).filter((g) => g.domain === d).length, roles = Object.values(S.roles).filter((r) => r.domain === d).length;
+  const services = Object.values(S.services).filter((s) => s.domain === d).length, accounts = Object.values(S.users).filter((u) => u.kind === "service" && u.domain === d).length;
+  if (groups) parts.push(`${groups} group${groups === 1 ? "" : "s"}`);
+  if (roles) parts.push(`${roles} role${roles === 1 ? "" : "s"}`);
+  if (services) parts.push(`${services} service${services === 1 ? "" : "s"}`);
+  if (accounts) parts.push(`${accounts} service account${accounts === 1 ? "" : "s"}`);
+  return parts.join(", ") || "Nothing yet";
+}
+function reqBadge(r) {
+  if (r.status === "pending") return `<span class="badge warn">Waiting · ${r.approvedBy.length} of ${S.roles[r.target].approvals}</span>`;
+  return r.status === "approved" ? '<span class="badge good">Approved</span>' : r.status === "rejected" ? '<span class="badge bad">Rejected</span>' : '<span class="badge muted">Cancelled</span>';
+}
+function log(text) { S.history.unshift({ at: "just now", text }); }
+
+const BIND = {
+  explorer: () => {
+    const filter = $("#dir-filter");
+    const apply = () => {
+      const q = filter.value.trim().toLowerCase();
+      ui.dfilter = filter.value;
+      document.querySelectorAll(".dtree li[data-search]").forEach((li) => { li.hidden = q !== "" && !li.dataset.search.includes(q); });
+    };
+    filter.addEventListener("input", apply);
+    apply();
+  },
+  users: () => {
+    const search = $("#user-search");
+    search.addEventListener("input", () => {
+      const q = search.value.trim().toLowerCase();
+      document.querySelectorAll("tbody tr[data-search]").forEach((row) => { row.hidden = q !== "" && !row.dataset.search.includes(q); });
+    });
+  },
+  "user-new": () => {
+    const username = $("#np-username"), name = $("#np-name"), email = $("#np-email"), create = $("#np-create");
+    const check = () => {
+      const u = username.value.trim(), e = email.value.trim().toLowerCase();
+      let uErr = "", eErr = "";
+      if (u && !USERNAME.test(u)) uErr = /[A-Z]/.test(u) ? "Use lowercase letters; people can still type it in any case when they sign in." : /[.\-]/.test(u) ? "Dots and hyphens aren't allowed: Linux tools read alice.staff as user and group." : "Start with a letter, then letters, digits and underscores.";
+      else if (S.users[u]) uErr = `${u} is taken.`;
+      const owner = people().find(([, p]) => p.confirmed && p.email.toLowerCase() === e);
+      if (e && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) eErr = "Enter a whole address, like dave@example.org.";
+      else if (owner) eErr = `${owner[1].name} has confirmed this address, so it can't go to someone else.`;
+      $("#np-username-err").textContent = uErr;
+      $("#np-email-err").textContent = eErr;
+      create.disabled = !u || !name.value.trim() || !e || !!uErr || !!eErr;
+    };
+    [username, name, email].forEach((input) => input.addEventListener("input", check));
+    $("#new-person").addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (create.disabled) return;
+      const id = username.value.trim(), welcome = $("#np-welcome").checked;
+      S.users[id] = { kind: "person", name: name.value.trim(), email: email.value.trim(), confirmed: false, hasPassword: false, status: "active", uid: 10006 + Object.keys(S.users).length, welcomeSent: welcome ? "just now" : "" };
+      log(`alice created ${id}${welcome ? " and sent a welcome email" : ""}`);
+      ui.keepNotice = true;
+      ui.notice = { kind: "good", text: welcome ? `Created ${id}. A welcome email went to ${email.value.trim()}.` : `Created ${id}. No email was sent; send the welcome email from here when they need it.` };
+      go("user-" + slug(id));
+    });
+  },
+  user: (id) => {
+    const addGroup = $("#add-group"), addRole = $("#add-role");
+    if (addGroup) addGroup.addEventListener("submit", (event) => { event.preventDefault(); const g = $("#add-group-name").value; if (!g) return; S.groups[g].members.push(id); log(`alice added ${id} to ${g}`); render(); toast(`Added to ${g}. LDAP has it within a minute.`); });
+    if (addRole) addRole.addEventListener("submit", (event) => { event.preventDefault(); const r = $("#add-role-name").value; if (!r) return; S.roles[r].holders.push(id); log(`alice gave ${id} ${roleName(r)}`); render(); toast(`${roleName(r)} given. LDAP has it within a minute.`); });
+  },
+  service: (id) => {
+    const form = $("#svc-add");
+    if (form) form.addEventListener("submit", (event) => { event.preventDefault(); S.services[id].roles.push($("#svc-role").value); render(); toast("Offered in My account."); });
+  },
+  domain: () => {
+    const form = $("#add-owner");
+    if (form) form.addEventListener("submit", (event) => { event.preventDefault(); const d = form.dataset.domain, who = $("#owner-name").value; if (!who) return; S.domains[d].owners.push(who); log(`alice made ${who} an owner of ${domainLabel(d)}`); render(); toast(`${S.users[who].name} now manages ${domainLabel(d)}.`); });
+  },
+  rules: () => {
+    const min = $("#rule-min"), history = $("#rule-history"), special = $("#rule-special"), save = $("#rules-save");
+    const check = () => {
+      const m = Number(min.value), h = Number(history.value);
+      let err = "";
+      if (!Number.isInteger(m) || m < 8 || m > 64) err = "The minimum length must be a whole number from 8 to 64.";
+      else if (!Number.isInteger(h) || h < 0 || h > 24) err = "Earlier passwords must be a whole number from 0 to 24.";
+      $("#rules-err").textContent = err;
+      const changed = m !== S.rules.minimum || h !== S.rules.history || special.checked !== S.rules.special;
+      $("#rules-dirty").textContent = changed && !err ? "Unsaved changes" : "";
+      save.disabled = !changed || !!err;
+    };
+    [min, history, special].forEach((input) => input.addEventListener("input", check));
+    $("#rules-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (save.disabled) return;
+      Object.assign(S.rules, { minimum: Number(min.value), history: Number(history.value), special: special.checked, ldap: "pending" });
+      log("alice changed the password rules");
+      ui.notice = { kind: "good", text: "Saved. They count from the next password someone chooses; nobody has to change theirs now." };
+      render();
+      setTimeout(() => { S.rules.ldap = "applied"; if (view === "rules") render(); toast("389 DS has the new rules."); }, 2500);
+    });
+  }
+};
+
+function route() {
+  const hash = location.hash.slice(1) || "home";
+  for (const [prefix, collection] of [["user-", "users"], ["group-", "groups"], ["role-", "roles"], ["service-", "services"], ["domain-", "domains"]]) {
+    if (hash.startsWith(prefix) && hash !== "user-new") {
+      const key = hash.slice(prefix.length);
+      const id = collection === "domains" ? Object.keys(S.domains).find((k) => dslug(k) === key) ?? key : Object.keys(S[collection]).find((k) => slug(k) === key) || key;
+      return { name: prefix.slice(0, -1), id, nav: collection };
+    }
+  }
+  return { name: VIEWS[hash] ? hash : "home", id: null, nav: hash === "user-new" ? "users" : (VIEWS[hash] ? hash : "home") };
+}
+let current = route();
+function render() {
+  current = route();
+  view = current.name;
+  $("#main").innerHTML = current.id === null ? VIEWS[current.name]() : VIEWS[current.name](current.id);
+  if (BIND[current.name]) BIND[current.name](current.id);
+  document.querySelectorAll("[data-nav]").forEach((a) => {
+    if (a.dataset.nav === current.nav && a.dataset.nav !== "home") a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  });
+  const sys = $("#sys-menu");
+  sys.classList.toggle("current", ["rules", "sync", "explorer"].includes(current.nav));
+  sys.open = false;
+  const count = pending().length;
+  $("#approvals-count").textContent = count ? String(count) : "";
+  $("#approvals-count").hidden = !count;
+  const heading = document.querySelector("#main h1[tabindex]");
+  if (heading) heading.focus({ preventScroll: true });
+}
+let lastHash = location.hash;
+window.addEventListener("hashchange", () => {
+  if (location.hash !== lastHash) { ui.notice = ui.keepNotice ? ui.notice : null; ui.keepNotice = false; ui.tab = "access"; ui.revealed = false; ui.confirm = null; }
+  lastHash = location.hash;
+  render();
+  window.scrollTo(0, 0);
+});
+
+document.addEventListener("click", (event) => {
+  const rowLink = event.target.closest("tr[data-href]");
+  if (rowLink && !event.target.closest("a, button")) { go(rowLink.dataset.href); return; }
+  const filter = event.target.closest("[data-filter]");
+  if (filter) { ui.userFilter = filter.dataset.filter; render(); return; }
+  const rfilter = event.target.closest("[data-rfilter]");
+  if (rfilter) { ui.requestFilter = rfilter.dataset.rfilter; render(); return; }
+  const tab = event.target.closest("[data-tab]");
+  if (tab) { ui.tab = tab.dataset.tab; render(); return; }
+  const theme = event.target.closest("[data-theme-pick]");
+  if (theme) {
+    const pick = theme.dataset.themePick;
+    if (pick === "auto") document.documentElement.removeAttribute("data-theme"); else document.documentElement.setAttribute("data-theme", pick);
+    document.querySelectorAll("[data-theme-pick]").forEach((b) => b.setAttribute("aria-pressed", String(b === theme)));
+    return;
+  }
+  const entry = event.target.closest("[data-entry]");
+  if (entry) { event.preventDefault(); ui.entry = entry.dataset.entry; render(); return; }
+  const sim = event.target.closest("[data-sim]");
+  if (sim) { simulate(sim.dataset.sim); return; }
+  const actEl = event.target.closest("[data-act]");
+  if (!actEl) return;
+  const a = actEl.dataset.act, id = current.id;
+  if (a === "dismiss") { ui.notice = null; render(); }
+  if (a === "todo") toast(`${actEl.dataset.what} isn't in this mockup; it works like the forms that are.`);
+  if (a === "signout") toast("Signing out isn't in this mockup.");
+  if (a === "mail") {
+    const u = S.users[id], kind = actEl.dataset.kind;
+    if (kind === "welcome") { u.welcomeSent = "just now"; log(`alice sent ${id} a welcome email`); }
+    ui.notice = ({ kind: "good", text: kind === "welcome" ? `Welcome email sent to ${u.email}. The link works once, for 24 hours.` : kind === "reset" ? `Password reset link sent to ${u.email}. Their password stays until they use it.` : `Verification email sent to ${u.email}.` });
+    render();
+  }
+  if (a === "ask-disable") { ui.confirm = "disable"; render(); }
+  if (a === "cancel-confirm") { ui.confirm = null; render(); }
+  if (a === "disable") { ui.confirm = null; S.users[id].status = "disabled"; log(`alice disabled ${id}`); ui.notice = { kind: "warn", text: `${id} is disabled and signed out everywhere. Enable them to give everything back.` }; render(); }
+  if (a === "enable") { S.users[id].status = "active"; log(`alice enabled ${id}`); ui.notice = { kind: "good", text: `${id} is active again.` }; render(); }
+  if (a === "remove-group") { const g = actEl.dataset.group; S.groups[g].members = S.groups[g].members.filter((m) => m !== id); log(`alice removed ${id} from ${g}`); render(); toast(`Removed from ${g}.`); }
+  if (a === "remove-role") { const r = actEl.dataset.role; S.roles[r].holders = S.roles[r].holders.filter((m) => m !== id); log(`alice took ${roleName(r)} from ${id}`); render(); toast(`${roleName(r)} removed.`); }
+  if (a === "unassign") { const r = actEl.dataset.role, who = actEl.dataset.user; S.roles[r].holders = S.roles[r].holders.filter((m) => m !== who); log(`alice took ${roleName(r)} from ${who}`); render(); toast(`${roleName(r)} removed from ${who}.`); }
+  if (a === "reveal") { ui.revealed = !ui.revealed; render(); }
+  if (a === "svc-disable") { S.services[id].status = "disabled"; ui.notice = { kind: "warn", text: "Hidden from My account. Nobody lost access, and requests already waiting are cancelled." }; render(); }
+  if (a === "svc-enable") { S.services[id].status = "active"; ui.notice = null; render(); }
+  if (a === "svc-remove") { const r = actEl.dataset.role; S.services[id].roles = S.services[id].roles.filter((x) => x !== r); render(); toast("No longer offered. Holders keep the role."); }
+  if (a === "unown") { const d = actEl.dataset.domain, who = actEl.dataset.user; S.domains[d].owners = S.domains[d].owners.filter((o) => o !== who); render(); toast(`${S.users[who].name} no longer manages ${domainLabel(d)}.`); }
+  if (a === "approve" || a === "reject") {
+    const r = S.requests.find((x) => x.id === actEl.dataset.id), role = S.roles[r.target];
+    if (a === "reject") { r.status = "rejected"; log(`alice rejected ${r.id}`); ui.notice = { kind: "warn", text: `Rejected ${r.id}. ${S.users[r.who].name} sees it in My account.` }; }
+    else {
+      r.approvedBy.push("alice");
+      if (r.approvedBy.length >= role.approvals) { r.status = "approved"; role.holders.push(r.who); log(`alice approved ${r.id}: ${r.who} got ${role.name}`); ui.notice = { kind: "good", text: `Approved. ${S.users[r.who].name} has ${role.name}, and LDAP has it within a minute.` }; }
+      else { log(`alice approved ${r.id} (1 of ${role.approvals})`); ui.notice = { kind: "good", text: `Your approval is in. It needs ${role.approvals - r.approvedBy.length} more from another owner.` }; }
+    }
+    render();
+  }
+  if (a === "run-sync") {
+    S.sync.status = "running"; render();
+    setTimeout(() => {
+      const removed = S.stray ? S.stray.dn : "";
+      S.stray = null;
+      Object.assign(S.sync, { status: "succeeded", last: "just now", error: "" });
+      S.sync.runs.unshift({ at: "now", result: "succeeded", note: removed ? "1 entry removed: uid=mallory" : "No changes" });
+      if (removed) log("the sync removed uid=mallory, which Grant didn't create");
+      if (["sync", "home", "explorer"].includes(view)) render();
+      toast(removed ? "Sync finished: it removed uid=mallory." : "Sync finished: LDAP matches Grant.");
+    }, 1800);
+  }
+});
+
+// The panel plays everyone outside the page: Dave, other owners, Erin's inbox, the directory.
+function simulate(k) {
+  if (k === "hide") { $("#mock").hidden = true; $("#mock-open").hidden = false; return; }
+  if (k === "show") { $("#mock").hidden = false; $("#mock-open").hidden = true; return; }
+  if (k === "reset") { S = initial(); ui.notice = null; go("home"); toast("Back to the example data."); return; }
+  if (k === "ask") {
+    if (S.requests.some((r) => r.who === "dave" && r.target === "r_dashboard_editor" && r.status === "pending")) return toast("Dave already asked for it.");
+    S.requests.unshift({ id: "R-" + (1043 + S.requests.length), who: "dave", target: "r_dashboard_editor", status: "pending", approvedBy: [], created: "just now", reason: "To fix the broken disk panel." });
+    log("dave asked for Dashboard editor");
+    render(); toast("Dave asked for Dashboard editor. It needs two approvals.");
+    return;
+  }
+  if (k === "second") {
+    const r = S.requests.find((x) => x.status === "pending" && x.approvedBy.length > 0 && !x.approvedBy.includes("bob"));
+    if (!r) return toast("Nothing waits for a second approval. Approve a two-approval request first.");
+    r.approvedBy.push("bob");
+    const role = S.roles[r.target];
+    if (r.approvedBy.length >= role.approvals) { r.status = "approved"; role.holders.push(r.who); log(`bob approved ${r.id}: ${r.who} got ${role.name}`); toast(`Bob approved too: ${S.users[r.who].name} has ${role.name}.`); }
+    else toast("Bob approved.");
+    render();
+    return;
+  }
+  if (k === "erin") {
+    const erin = S.users.erin;
+    if (!erin || erin.hasPassword) return toast("Erin already has a password.");
+    Object.assign(erin, { hasPassword: true, confirmed: true });
+    log("erin chose her password and confirmed erin@example.org");
+    render(); toast("Erin chose her password, which confirmed her address.");
+    return;
+  }
+  if (k === "syncfail") {
+    Object.assign(S.sync, { status: "failed", last: "just now", error: "ldap02 refused the connection" });
+    S.sync.runs.unshift({ at: "now", result: "failed", note: "ldap02 refused the connection" });
+    render(); toast("The directory sync failed.");
+    return;
+  }
+  if (k === "syncok") {
+    if (S.sync.status !== "failed") return toast("The sync is fine already.");
+    Object.assign(S.sync, { status: "succeeded", last: "just now", error: "" });
+    S.sync.runs.unshift({ at: "now", result: "succeeded", note: "Caught up: no changes" });
+    render(); toast("The sync recovered.");
+    return;
+  }
+  if (k === "stray") {
+    if (S.stray) return toast("uid=mallory is already there. Run the sync to remove it.");
+    S.stray = { dn: `uid=mallory,ou=People,${BASE}` };
+    ui.entry = S.stray.dn;
+    log("someone added uid=mallory directly in 389 DS");
+    if (view === "explorer") render(); else go("explorer");
+    toast("Someone added uid=mallory in 389 DS. Grant didn't create it.");
+    return;
+  }
+  if (k === "drift") {
+    S.rules.ldap = "repairing";
+    log("someone changed the password rules directly in 389 DS");
+    render(); toast("Someone changed passwordMinLength in 389 DS.");
+    setTimeout(() => { S.rules.ldap = "applied"; log("Grant wrote its password rules back to 389 DS"); if (view === "rules" || view === "home") render(); toast("Grant wrote its rules back to 389 DS."); }, 3000);
+  }
+}
+
+render();
+})();
+</script>

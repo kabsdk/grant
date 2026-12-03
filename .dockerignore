@@ -1,0 +1,10 @@
+# The image is built from the Go sources and carries the licences; nothing else enters the build.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+!web/
+!LICENSE
+!NOTICE
+!scripts/third-party-notices.sh

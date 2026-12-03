@@ -1,0 +1,9 @@
+{{define "domain_form"}}{{template "head" .}}
+<h1>Create domain</h1><form method="post">{{template "csrf" .}}
+<label for="parent">Inside</label><select id="parent" name="parent">{{range .Data.Domains}}<option value="{{.Path}}" {{if eq $.Data.Parent .Path}}selected{{end}}>{{displayPath .Path}}</option>{{end}}</select>
+<label for="name">Name</label><input id="name" name="name" value="{{.Data.Name}}" placeholder="kubernetes" required maxlength="63" pattern="[a-z0-9][a-z0-9._\-]{0,62}" autocomplete="off" aria-describedby="name-help"><p id="name-help" class="muted-text">Lowercase. It must be unique among the domains next to it.</p>
+<label for="display_name">Display name</label><input id="display_name" name="display_name" value="{{.Data.DisplayName}}" required>
+<label for="description">Description</label><textarea id="description" name="description">{{.Data.Description}}</textarea>
+<label for="owners">Owners (optional)</label><input id="owners" name="owners" value="{{.Data.Owners}}" placeholder="alice, bob" autocomplete="off" aria-describedby="owners-help"><p id="owners-help" class="muted-text">Usernames. Owners run this domain and everything below it. Without owners, the owners above run it.</p>
+<div class="actions"><button type="submit">Create domain</button><a href="/domains">Cancel</a></div></form>
+{{template "foot" .}}{{end}}

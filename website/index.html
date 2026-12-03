@@ -1,0 +1,1412 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Grant documentation</title>
+<meta name="description" content="Grant manages people and their access, and publishes the users and groups to the LDAP directory your applications already use. Free and open source, Apache-2.0.">
+<meta property="og:title" content="Grant: access management in front of your LDAP directory">
+<meta property="og:description" content="Requests, approvals, owners and a full history in front of the directory your applications already use. Free and open source, Apache-2.0.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://kabsdk.github.io/grant/">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231a5fc2'/%3E%3Ctext x='16' y='22' font-family='sans-serif' font-size='17' font-weight='700' fill='white' text-anchor='middle'%3EG%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: a contents rail beside one reading column on wide screens, one column on phones. Tables, code and diagrams
+   scroll inside their own boxes. Grant's own colours, from My account's stylesheet. */
+:root {
+  --bg: #f3f5f7; --surface: #ffffff; --ink: #16202a; --muted: #56626e; --line: #dce2e7; --line-strong: #7d8a96;
+  --accent: #1a5fc2; --accent-soft: #e3ecf9; --cross: #b42318; --cross-soft: #fbe7e7;
+  --ok: #1a7a47; --ok-soft: #e3f3e9; --plan: #8a5a00; --plan-soft: #fbf1dc; --code: #edf0f3;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0e1317; --surface: #151c22; --ink: #dce4ea; --muted: #96a3ae; --line: #29343d; --line-strong: #6a7883;
+  --accent: #74a3ff; --accent-soft: #1a2a42; --cross: #ff7a7a; --cross-soft: #3a1c1e;
+  --ok: #4fd08a; --ok-soft: #12301f; --plan: #efb23a; --plan-soft: #382c14; --code: #1b242b; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #0e1317; --surface: #151c22; --ink: #dce4ea; --muted: #96a3ae; --line: #29343d; --line-strong: #6a7883;
+  --accent: #74a3ff; --accent-soft: #1a2a42; --cross: #ff7a7a; --cross-soft: #3a1c1e;
+  --ok: #4fd08a; --ok-soft: #12301f; --plan: #efb23a; --plan-soft: #382c14; --code: #1b242b; color-scheme: dark }
+
+* { box-sizing: border-box }
+html { scroll-behavior: smooth }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto } }
+body { background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 16px; line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 2.5rem 4rem }
+.layout { max-width: 1180px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2.5rem }
+main { display: grid; gap: 3.5rem; min-width: 0; max-width: 880px }
+h1, h2, h3, h4 { line-height: 1.2; text-wrap: balance; margin: 0 }
+h1 { font-size: clamp(1.9rem, 4vw, 2.6rem); font-weight: 700; letter-spacing: -0.01em }
+h2 { font-size: 1.6rem; font-weight: 700 }
+h3 { font-size: 1.15rem; font-weight: 600; padding-top: 0.6rem }
+h4 { font-size: 1rem; font-weight: 600 }
+p { margin: 0; max-width: 70ch }
+section { display: grid; gap: 1rem; scroll-margin-top: 1rem; min-width: 0 }
+section.chapter { gap: 1.25rem; border-top: 2px solid var(--line); padding-top: 1.75rem }
+.sub { display: grid; gap: 0.9rem; scroll-margin-top: 1rem; min-width: 0 }
+.eyebrow { font-family: var(--mono); font-size: 0.78rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted) }
+.lede { font-size: 1.12rem }
+.links { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; margin: 0; padding: 0; list-style: none; font-weight: 500 }
+code, .mono { font-family: var(--mono); font-size: 0.88em }
+code { background: var(--accent-soft); padding: 0.05em 0.35em; border-radius: 4px; overflow-wrap: anywhere }
+a { color: var(--accent) }
+a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px }
+.muted { color: var(--muted) }
+strong { font-weight: 600 }
+
+/* The contents rail */
+aside.toc { font-size: 0.9rem; min-width: 0 }
+aside.toc .toc-title { font-family: var(--mono); font-size: 0.75rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 0.5rem }
+aside.toc ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.15rem }
+aside.toc > nav > ol > li { margin-top: 0.45rem }
+aside.toc > nav > ol > li > a { font-weight: 600; color: var(--ink) }
+aside.toc ol ol { padding-left: 0.8rem; margin-top: 0.15rem; border-left: 1px solid var(--line) }
+aside.toc a { text-decoration: none; color: var(--muted); display: block; padding: 0.05rem 0 }
+aside.toc a:hover { color: var(--accent) }
+@media (max-width: 1099px) {
+  aside.toc { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 0.9rem 1rem }
+  aside.toc ol ol { display: none }
+  aside.toc > nav > ol { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.1rem 1rem }
+  aside.toc > nav > ol > li { margin-top: 0.1rem }
+}
+@media (min-width: 1100px) {
+  .layout { grid-template-columns: 230px minmax(0, 880px) }
+  aside.toc { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 1rem); align-self: start; max-height: calc(100vh - 2rem); overflow-y: auto; padding-right: 0.5rem }
+}
+
+header { display: grid; gap: 1rem }
+.status { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.75rem }
+.status div { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem 0.9rem; display: grid; gap: 0.15rem; min-width: 0 }
+.status b { font-size: 0.75rem; font-family: var(--mono); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); font-weight: 500 }
+
+/* Call-outs */
+.note, .warn, .danger { padding: 0.65rem 0.95rem; border-radius: 0 6px 6px 0; max-width: 72ch; display: grid; gap: 0.4rem }
+.note { border-left: 3px solid var(--accent); background: var(--accent-soft) }
+.warn { border-left: 3px solid var(--plan); background: var(--plan-soft) }
+.danger { border-left: 3px solid var(--cross); background: var(--cross-soft) }
+
+/* Code */
+.cmd { position: relative; min-width: 0 }
+pre { font-family: var(--mono); font-size: 0.84rem; line-height: 1.55; background: var(--code); border: 1px solid var(--line); border-radius: 8px;
+  padding: 0.75rem 0.95rem; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2 }
+.cmd pre { padding-right: 4.5rem }
+pre code { background: none; padding: 0; font-size: inherit; overflow-wrap: normal }
+pre .c { color: var(--muted) }
+button.copy { position: absolute; top: 0.45rem; right: 0.45rem; font: 500 0.72rem var(--mono); color: var(--muted); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 5px; padding: 0.2rem 0.5rem; cursor: pointer }
+button.copy:hover { color: var(--accent); border-color: var(--accent) }
+
+/* Diagrams */
+figure { margin: 0; display: grid; gap: 0.6rem; min-width: 0 }
+.scroll { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 0.75rem }
+svg { display: block; width: 100%; height: auto; min-width: 640px; color: var(--ink) }
+figcaption { font-size: 0.92rem; color: var(--muted); max-width: 72ch }
+svg text { font-family: var(--sans) }
+.site { fill: none; stroke: var(--line-strong); stroke-dasharray: 5 5; stroke-width: 1 }
+.sitelabel { fill: var(--muted); font-size: 11px; letter-spacing: 0.08em; font-weight: 600 }
+.box { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1.2 }
+.box.key { fill: var(--accent-soft); stroke: var(--accent) }
+.box.store { fill: var(--bg) }
+.t { fill: var(--ink); font-size: 13px; font-weight: 600 }
+.s { fill: var(--muted); font-size: 11.5px }
+.gw { fill: var(--ink); font-size: 11.5px; font-weight: 600 }
+.ln { fill: none; stroke: var(--ink); stroke-opacity: 0.7; stroke-width: 1.4 }
+.lnx { fill: none; stroke: var(--cross); stroke-width: 2 }
+.lane { stroke: var(--line-strong); stroke-dasharray: 3 4; stroke-width: 1 }
+.mk { fill: var(--ink); fill-opacity: 0.8 }
+.mkx { fill: var(--cross) }
+.lbl { fill: var(--muted); font-size: 11px }
+.lbli { fill: var(--ink); font-size: 11.5px }
+.lblx { fill: var(--cross); font-size: 11px; font-weight: 600 }
+.num { fill: var(--accent); font-size: 11px; font-weight: 700; font-family: var(--mono) }
+.band1 { fill: var(--accent-soft); stroke: var(--accent) }
+.band2 { fill: var(--plan-soft); stroke: var(--plan) }
+.tick { stroke: var(--line-strong) }
+.bypass { fill: none; stroke: var(--cross); stroke-width: 1.6; stroke-dasharray: 5 4 }
+
+/* Lists and tables */
+dl.parts { margin: 0; display: grid; grid-template-columns: minmax(0, 13rem) minmax(0, 1fr); gap: 0.55rem 1.2rem }
+dl.parts dt { font-family: var(--mono); font-size: 0.86rem; font-weight: 500; padding-top: 0.12rem; overflow-wrap: anywhere }
+dl.parts dd { margin: 0; max-width: 64ch }
+@media (max-width: 560px) { dl.parts { grid-template-columns: 1fr } dl.parts dd { margin-bottom: 0.5rem } }
+ol.steps { margin: 0; padding-left: 1.5rem; display: grid; gap: 0.6rem; max-width: 72ch }
+ol.steps li::marker { font-family: var(--mono); color: var(--accent); font-weight: 500 }
+ol.steps li { padding-left: 0.2rem }
+ol.steps li > .cmd, ol.steps li > p { margin-top: 0.4rem }
+ul.plain { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.35rem; max-width: 72ch }
+.tablebox { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); min-width: 0 }
+table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: 0.92rem }
+th, td { text-align: left; vertical-align: top; padding: 0.55rem 0.8rem; border-bottom: 1px solid var(--line) }
+tr:last-child td { border-bottom: 0 }
+th { font-size: 0.74rem; font-family: var(--mono); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); font-weight: 500 }
+td:first-child { font-weight: 600 }
+td.m, td .m { font-family: var(--mono); font-size: 0.85rem; font-weight: 500 }
+table.ref td:first-child { font-family: var(--mono); font-size: 0.84rem; font-weight: 500; overflow-wrap: anywhere; width: 34% }
+.pill { font-family: var(--mono); font-size: 0.72rem; padding: 0.1rem 0.5rem; border-radius: 999px; white-space: nowrap }
+.pill.ok { background: var(--ok-soft); color: var(--ok) }
+.pill.plan { background: var(--plan-soft); color: var(--plan) }
+.pill.x { background: var(--cross-soft); color: var(--cross) }
+.pill.n { background: var(--accent-soft); color: var(--accent) }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 1rem 1.1rem; display: grid; gap: 0.6rem; align-content: start; min-width: 0 }
+ul.choices { list-style: none; margin: 0; padding: 0; display: grid }
+ul.choices li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.2rem 1rem; padding-block: 0.65rem; border-top: 1px solid var(--line) }
+ul.choices li:last-child { border-bottom: 1px solid var(--line) }
+ul.choices .what { font-weight: 600 }
+ul.choices .why { grid-column: 1; color: var(--muted); max-width: 66ch }
+ul.choices .rec { grid-column: 2; grid-row: 1 / span 2; font-family: var(--mono); font-size: 0.75rem; color: var(--muted); white-space: nowrap; padding-top: 0.2rem }
+@media (max-width: 560px) { ul.choices li { grid-template-columns: 1fr } ul.choices .rec { grid-column: 1; grid-row: auto } }
+ol.track { list-style: none; margin: 0; padding: 0; display: grid }
+ol.track li { display: grid; grid-template-columns: 3.2rem minmax(0, 1fr) auto; gap: 0.2rem 0.9rem; align-items: baseline; padding-block: 0.5rem; border-top: 1px solid var(--line) }
+ol.track li:last-child { border-bottom: 1px solid var(--line) }
+ol.track .m { font-family: var(--mono); font-weight: 500; color: var(--muted) }
+@media (max-width: 480px) { ol.track li { grid-template-columns: 2.8rem minmax(0, 1fr) } ol.track .pill { grid-column: 2; justify-self: start } }
+dl.words { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.9rem 1.4rem }
+dl.words div { display: grid; gap: 0.1rem }
+dl.words dt { font-weight: 600 }
+dl.words dd { margin: 0; color: var(--muted); font-size: 0.95rem }
+details.more { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 0.55rem 0.9rem }
+details.more summary { cursor: pointer; font-weight: 600 }
+details.more[open] { display: grid; gap: 0.7rem }
+footer { font-size: 0.9rem; color: var(--muted); border-top: 1px solid var(--line); padding-top: 1rem; display: grid; gap: 0.4rem }
+/* Screenshots of the web UI: framed, scaled to the column, a caption under each. */
+figure.shot img { display: block; width: 100%; height: auto; border: 1px solid var(--line-strong); border-radius: 8px; background: #fff }
+.shots { display: grid; gap: 1.6rem }
+/* An old address of a section that moved: it lands on the new one. */
+.alias { scroll-margin-top: 1rem }
+/* Grant: an optional part of a diagram is drawn dashed. */
+.box.opt, .ln.opt { stroke-dasharray: 5 4 }
+</style>
+
+<div class="layout">
+
+<aside class="toc" aria-label="Contents">
+  <div class="toc-title">Contents</div>
+  <nav>
+  <ol>
+    <li><a href="#grant">Grant</a>
+      <ol><li><a href="#what">What it is</a></li><li><a href="#fit">Who it is for</a></li><li><a href="#how">How it fits together</a></li><li><a href="#needs">What you need</a></li></ol></li>
+    <li><a href="#concepts">How access works</a>
+      <ol><li><a href="#users">People and service accounts</a></li><li><a href="#groups">Groups and roles</a></li><li><a href="#domains">Domains and owners</a></li><li><a href="#services">Services</a></li><li><a href="#requests">Requests and approvals</a></li><li><a href="#effective">How access adds up</a></li><li><a href="#sync">Publishing to LDAP</a></li><li><a href="#delegations">Delegations</a></li><li><a href="#who">Who may do what</a></li><li><a href="#built-in">Built-in resources</a></li><li><a href="#disable">Disable, retire and restore</a></li><li><a href="#history">History</a></li></ol></li>
+    <li><a href="#security">Security model</a>
+      <ol><li><a href="#always">Rules that always hold</a></li><li><a href="#sign-in">Sign-in, sessions and tokens</a></li><li><a href="#stored">Stored credentials</a></li><li><a href="#directory-safety">The directory</a></li><li><a href="#my-account-safety">My account on the internet</a></li><li><a href="#known-limits">Known limits</a></li></ol></li>
+    <li><a href="#start">Getting started</a>
+      <ol><li><a href="#try">Try it locally</a></li><li><a href="#before">Before you start</a></li><li><a href="#prepare">Prepare the directory</a></li><li><a href="#configure">Write the configuration</a></li><li><a href="#run">Start Grant</a></li><li><a href="#first-sync">If the directory already has entries</a></li><li><a href="#first-sign-in">Sign in and become root owner</a></li><li><a href="#example">Give Dave access to Chat</a></li><li><a href="#connect">Connect the application</a></li><li><a href="#alerts">Health checks and alerts</a></li><li><a href="#proxy">My account behind a proxy or CDN</a></li><li><a href="#oidc">Single sign-on</a></li><li><a href="#production">Before production</a></li></ol></li>
+    <li><a href="#usage">Using Grant</a>
+      <ol><li><a href="#direct">Requests and direct adds</a></li><li><a href="#onboarding">Delegating onboarding</a></li><li><a href="#offboarding">Offboarding someone</a></li><li><a href="#helping">Helping people sign in</a></li><li><a href="#reset-off">Turning off email password reset</a></li><li><a href="#rules">Password rules</a></li><li><a href="#service-passwords">Service-account passwords</a></li><li><a href="#automation">Automating through the API</a></li></ol></li>
+    <li><a href="#operating">Operating</a>
+      <ol><li><a href="#by-itself">What runs by itself</a></li><li><a href="#logs">Logs</a></li><li><a href="#failures">When something fails</a></li><li><a href="#degraded">Degraded sync</a></li><li><a href="#break-glass">Break-glass sign-in</a></li><li><a href="#config-change">Changing the configuration</a></li><li><a href="#credentials">Changing credentials</a></li><li><a href="#backups">Backups and restoration</a></li><li><a href="#upgrades">Upgrades</a></li><li><a href="#instances">Several instances</a></li><li><a href="#my-account-off">Turning My account off</a></li><li><a href="#troubleshooting">Troubleshooting</a></li></ol></li>
+    <li><a href="#reference">Reference</a>
+      <ol><li><a href="#ref-config">Configuration</a></li><li><a href="#ref-ldap">LDAP entries and numbers</a></li><li><a href="#ref-actions">Delegation actions</a></li><li><a href="#ref-limits">Limits and timings</a></li><li><a href="#ref-api">REST API</a></li><li><a href="#ref-cli">Commands</a></li><li><a href="#ref-metrics">Metrics</a></li><li><a href="#glossary">Glossary</a></li></ol></li>
+  </ol>
+  </nav>
+</aside>
+
+<main>
+
+<header>
+  <div class="eyebrow">Grant · documentation · December 2026 · Apache-2.0</div>
+  <h1>Grant documentation</h1>
+  <p class="lede">Grant manages people and their access to your organization's services. Owners decide who gets access, people ask for it in a web UI, and Grant publishes the resulting users and groups to the LDAP directory your applications already use to sign people in.</p>
+  <ul class="links" aria-label="Project links">
+    <li><a href="https://github.com/kabsdk/grant">Source on GitHub</a></li>
+    <li><a href="https://github.com/kabsdk/grant/releases/latest">Latest release</a></li>
+    <li><a href="https://github.com/kabsdk/grant/blob/main/CHANGELOG.md">Changelog</a></li>
+    <li><a href="https://github.com/kabsdk/grant/issues">Report a problem</a></li>
+    <li><a href="https://github.com/kabsdk/grant/blob/main/documentation/openapi.yaml">API description</a></li>
+  </ul>
+  <div class="status">
+    <div><b>One container</b><span>Management, the REST API, My account and the sync in one Docker image, beside PostgreSQL.</span></div>
+    <div><b>Your directory stays</b><span>Applications keep signing people in through LDAP. Grant only decides what is in it.</span></div>
+    <div><b>Free and open</b><span>Apache-2.0. No paid tier, no feature gating.</span></div>
+  </div>
+</header>
+
+<!-- ================================================================================================ GRANT -->
+<section class="chapter" id="grant">
+  <h2>Grant</h2>
+
+  <div class="sub" id="what">
+    <h3>What it is</h3>
+    <p>Your applications already sign people in through LDAP, and that part works. Chat, the wiki and your servers all ask the same directory who someone is and which groups they are in. The trouble is everything around the directory.</p>
+    <p>When Dave joins the team, he asks Alice, because Alice knows how. She finds the LDIF from last time, looks up the next free UID, and adds Dave to the groups she thinks he needs. A year later nobody can say why Dave is in <code>g_chat_admin</code> or who agreed to it, and when he leaves, someone has to remember every group he was in.</p>
+    <p>Grant keeps the directory and puts the decisions in front of it. Dave asks for Chat in <strong>My account</strong>. Alice, or the chat team lead she handed that job to, approves. Grant writes Dave's membership to LDAP, records who changed what and why, and gives Dave a Linux UID that is never reused. When Dave leaves, Alice disables him once: his Grant sessions end at once, and at the next sync he loses every group; with 389 DS's <code>nsAccountLock</code> configured, his password stops working too.</p>
+    <ul class="plain">
+      <li><strong>Requests and approvals.</strong> People ask for access in My account; the owners of what they ask for approve it, with as many approvers as you require.</li>
+      <li><strong>Owners per area.</strong> Domains put each part of the catalog under the people responsible for it, and delegations hand out single tasks, such as approving Chat requests, without ownership.</li>
+      <li><strong>Groups computed for you.</strong> Roles bundle groups, and groups can include groups; Grant writes every effective member straight into each LDAP group, so applications need no nested-group support.</li>
+      <li><strong>Numbers that never move.</strong> UIDs and GIDs are given out once and never reused, so files on your servers never change owner by accident.</li>
+      <li><strong>Self-service.</strong> People keep their own name, email address and password in My account, and reset a forgotten password through their confirmed mailbox, unless a group turns that off for them.</li>
+      <li><strong>A full history.</strong> Who changed what, when, through which interface, and who approved it.</li>
+    </ul>
+  </div>
+
+  <div class="sub" id="fit">
+    <h3>Who it is for</h3>
+    <p>Grant fits a team whose applications already sign people in through an LDAP directory, and who want requests, approvals, owners and a history in front of it. It deliberately stops there:</p>
+    <ul class="plain">
+      <li><strong>Not single sign-on.</strong> Applications keep checking passwords and groups in LDAP. Grant can sign people in through your OIDC provider, but it isn't one.</li>
+      <li><strong>It configures no application.</strong> Each application is pointed at the directory and told which group to require (<a href="#connect">Connect the application</a>).</li>
+      <li><strong>Data goes one way.</strong> Grant doesn't import users or groups from a directory; moving to Grant means recreating them (<a href="#first-sync">If the directory already has entries</a>).</li>
+      <li><strong>389 Directory Server for passwords.</strong> My account, where people set their passwords, needs 389 DS. With OpenLDAP, Grant publishes users and groups, and people's passwords are set with the directory's own tools, or people sign in through OIDC.</li>
+      <li><strong>Revocation follows the sync.</strong> Disabling someone ends their Grant sessions at once, and their directory access at the next successful sync. Sessions an application already gave them are that application's to end.</li>
+      <li><strong>Linux amd64.</strong> Released images are for amd64 only.</li>
+    </ul>
+  </div>
+
+  <div class="sub" id="how">
+    <h3>How it fits together</h3>
+    <p>Grant is one process in one Docker image. It serves two sites, runs the LDAP sync and sends account email. Data goes one way: Grant never imports users or groups from the directory, and it deletes any entry in its own subtrees that it did not create.</p>
+    <figure>
+      <div class="scroll">
+        <svg viewBox="0 0 880 430" role="img" aria-label="Grant's parts. Owners and administrators use management and the REST API at a private address; people use My account at an address that can be public. Grant stores its access model and history in PostgreSQL, writes users, groups and passwords to the LDAP directory, and sends account mail through an SMTP relay; an OIDC provider for sign-in is optional. Your applications read groups and check passwords in LDAP.">
+          <defs>
+            <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker>
+          </defs>
+          <rect class="box" x="24" y="62" width="196" height="60" rx="6"/>
+          <text class="t" x="122" y="86" text-anchor="middle">Owners and administrators</text>
+          <text class="s" x="122" y="104" text-anchor="middle">browser · scripts</text>
+          <rect class="box" x="24" y="250" width="196" height="60" rx="6"/>
+          <text class="t" x="122" y="274" text-anchor="middle">People</text>
+          <text class="s" x="122" y="292" text-anchor="middle">browser</text>
+          <rect class="box key" x="300" y="40" width="260" height="300" rx="8"/>
+          <text class="t" x="430" y="66" text-anchor="middle">Grant</text>
+          <rect class="box" x="320" y="82" width="220" height="56" rx="5"/>
+          <text class="gw" x="430" y="105" text-anchor="middle">Management and REST API</text>
+          <text class="s" x="430" y="124" text-anchor="middle">private address</text>
+          <text class="gw" x="430" y="186" text-anchor="middle">LDAP sync · account mail</text>
+          <text class="s" x="430" y="204" text-anchor="middle">background workers</text>
+          <rect class="box" x="320" y="250" width="220" height="56" rx="5"/>
+          <text class="gw" x="430" y="273" text-anchor="middle">My account</text>
+          <text class="s" x="430" y="292" text-anchor="middle">its own address, can be public</text>
+          <rect class="box store" x="650" y="40" width="210" height="64" rx="6"/>
+          <text class="t" x="755" y="66" text-anchor="middle">PostgreSQL</text>
+          <text class="s" x="755" y="86" text-anchor="middle">access model · numbers · history</text>
+          <rect class="box store" x="650" y="196" width="210" height="76" rx="6"/>
+          <text class="t" x="755" y="226" text-anchor="middle">LDAP directory</text>
+          <text class="s" x="755" y="246" text-anchor="middle">users · groups · passwords</text>
+          <rect class="box" x="650" y="356" width="210" height="60" rx="6"/>
+          <text class="t" x="755" y="380" text-anchor="middle">Your applications</text>
+          <text class="s" x="755" y="398" text-anchor="middle">Chat, the wiki, servers</text>
+          <rect class="box" x="300" y="372" width="120" height="44" rx="6"/>
+          <text class="t" x="360" y="399" text-anchor="middle">SMTP relay</text>
+          <rect class="box opt" x="440" y="372" width="120" height="44" rx="6"/>
+          <text class="t" x="500" y="392" text-anchor="middle">OIDC provider</text>
+          <text class="s" x="500" y="408" text-anchor="middle">optional</text>
+          <path class="ln" d="M220 96 H316" marker-end="url(#ah)"/>
+          <path class="ln" d="M220 280 H316" marker-end="url(#ah)"/>
+          <path class="ln" d="M560 72 H646" marker-end="url(#ah)"/>
+          <text class="lbl" x="603" y="64" text-anchor="middle">stores</text>
+          <path class="ln" d="M560 234 H646" marker-end="url(#ah)"/>
+          <text class="lbl" x="603" y="216" text-anchor="middle">writes users,</text>
+          <text class="lbl" x="603" y="228" text-anchor="middle">groups, passwords</text>
+          <path class="ln" d="M755 352 V276" marker-end="url(#ah)"/>
+          <text class="lbl" x="765" y="312">read groups,</text>
+          <text class="lbl" x="765" y="326">check passwords</text>
+          <path class="ln" d="M360 340 V368" marker-end="url(#ah)"/>
+          <text class="lbl" x="352" y="358" text-anchor="end">mail</text>
+          <path class="ln opt" d="M500 340 V368" marker-end="url(#ah)"/>
+          <text class="lbl" x="508" y="358">sign-in</text>
+        </svg>
+      </div>
+      <figcaption>Grant decides what is in the directory; your applications keep asking the directory. Grant is not a single sign-on provider and configures no application.</figcaption>
+    </figure>
+    <p><strong>PostgreSQL holds Grant's access model</strong>: users, UID and GID numbers, groups, roles, ownership and history. <strong>People's passwords live only in LDAP</strong>, and Grant cannot rebuild them, so back up both (<a href="#backups">Backups and restoration</a>).</p>
+  </div>
+
+  <div class="sub" id="needs">
+    <h3>What you need</h3>
+    <div class="tablebox"><table>
+      <thead><tr><th>Component</th><th>What it does</th><th>Needed</th></tr></thead>
+      <tbody>
+        <tr><td>Docker</td><td>Runs Grant.</td><td>Yes</td></tr>
+        <tr><td>PostgreSQL 18 or later</td><td>Stores Grant's state. You give it a database and a login; Grant creates and upgrades its tables.</td><td>Yes</td></tr>
+        <tr><td>LDAP directory</td><td>Receives users and groups, checks passwords and stores people's passwords.</td><td>Yes: 389 Directory Server for My account; the sync also supports OpenLDAP</td></tr>
+        <tr><td>SMTP relay</td><td>Delivers first-password, confirmation and reset links.</td><td>For My account</td></tr>
+        <tr><td>OIDC provider</td><td>Signs people in to Grant through your single sign-on.</td><td>No</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</section>
+
+<!-- ================================================================================================ CONCEPTS -->
+<section class="chapter" id="concepts">
+  <h2>How access works</h2>
+  <p>Alice administers Grant, and Dave has joined and needs Chat. This chapter is the objects Alice creates and how Dave gets access; <a href="#example">Give Dave access to Chat</a> shows the steps.</p>
+
+  <div class="sub" id="users">
+    <h3>People and service accounts</h3>
+    <p>A <strong>user</strong> is either a person or a service account, and its kind never changes.</p>
+    <div class="tablebox"><table>
+      <thead><tr><th>Kind</th><th>Example</th><th>Managed by</th><th>Credentials</th></tr></thead>
+      <tbody>
+        <tr><td>Person</td><td><code>dave</code>, with a name and an email address</td><td><a href="#domains">Root owners</a>, or someone they <a href="#delegations">delegate</a> user management to</td><td>LDAP or OIDC sign-in; optional API tokens</td></tr>
+        <tr><td>Service account</td><td><code>chat_reader</code>, which an application uses to search LDAP</td><td>The owners of its <a href="#domains">domain</a></td><td>An LDAP password, API tokens, or both; no sign-in to the sites</td></tr>
+      </tbody>
+    </table></div>
+    <p>People belong to no domain. Service accounts do, so the domain's owners manage the application's credentials. Every ordinary user gets a Linux UID that never changes and is never reused.</p>
+  </div>
+
+  <div class="sub" id="groups">
+    <h3>Groups and roles</h3>
+    <p>A <strong>group</strong> is a membership your applications check in LDAP. For Chat, Alice creates <code>g_chat_user</code> and sets the chat application to require it: Grant keeps the membership, the application enforces it. Group names start with <code>g_</code>, and a group's name and GID never change and are never reused.</p>
+    <p>A <strong>role</strong> bundles the groups someone needs. Alice creates <code>r_chat_user</code> and adds <code>g_chat_user</code> to it; assigning Dave the role gives him the group. A role may grant several groups, and changing them changes access for everyone who holds it. Role names start with <code>r_</code>. Roles hold groups, never other roles, and LDAP gets the resulting memberships, not the roles.</p>
+    <figure>
+      <div class="scroll">
+        <svg viewBox="0 0 880 236" role="img" aria-label="Dave holds the role r_chat_user, which grants the group g_chat_user; all three are in Grant. The sync writes Dave into g_chat_user in the LDAP directory, and the Chat application checks that membership there.">
+          <defs>
+            <marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker>
+          </defs>
+          <rect class="box key" x="12" y="14" width="600" height="112" rx="8"/>
+          <text class="t" x="28" y="36">Grant</text>
+          <rect class="box" x="32" y="50" width="130" height="58" rx="6"/>
+          <text class="t" x="97" y="74" text-anchor="middle">dave</text>
+          <text class="s" x="97" y="92" text-anchor="middle">person</text>
+          <rect class="box" x="236" y="50" width="150" height="58" rx="6"/>
+          <text class="t" x="311" y="74" text-anchor="middle">r_chat_user</text>
+          <text class="s" x="311" y="92" text-anchor="middle">role</text>
+          <rect class="box" x="460" y="50" width="134" height="58" rx="6"/>
+          <text class="t" x="527" y="74" text-anchor="middle">g_chat_user</text>
+          <text class="s" x="527" y="92" text-anchor="middle">group</text>
+          <rect class="box store" x="680" y="44" width="186" height="70" rx="6"/>
+          <text class="t" x="773" y="70" text-anchor="middle">LDAP directory</text>
+          <text class="s" x="773" y="89" text-anchor="middle">g_chat_user lists dave</text>
+          <rect class="box" x="680" y="166" width="186" height="56" rx="6"/>
+          <text class="t" x="773" y="190" text-anchor="middle">Chat</text>
+          <text class="s" x="773" y="208" text-anchor="middle">the application</text>
+          <path class="ln" d="M162 79 H232" marker-end="url(#ah2)"/>
+          <text class="lbl" x="197" y="70" text-anchor="middle">holds</text>
+          <path class="ln" d="M386 79 H456" marker-end="url(#ah2)"/>
+          <text class="lbl" x="421" y="70" text-anchor="middle">grants</text>
+          <path class="ln" d="M594 79 H676" marker-end="url(#ah2)"/>
+          <text class="lbl" x="646" y="70" text-anchor="middle">sync writes</text>
+          <path class="ln" d="M773 162 V118" marker-end="url(#ah2)"/>
+          <text class="lbl" x="763" y="144" text-anchor="end">checks the membership</text>
+        </svg>
+      </div>
+      <figcaption>Roles stay in Grant; the directory gets only the memberships they lead to.</figcaption>
+    </figure>
+    <p>Use a group for a permission an application checks, and a role for something people are assigned or ask for in My account.</p>
+  </div>
+
+  <div class="sub" id="domains">
+    <h3>Domains and owners</h3>
+    <p>A <strong>domain</strong> puts resources under the people responsible for them. Alice puts Chat's group, role and service in a domain named <code>chat</code>. The <strong>root</strong> domain is above all others; its owners, the <strong>root owners</strong>, run the whole installation, and the built-in <code>administrator</code> is always one of them, for recovery:</p>
+    <div class="cmd"><pre><code>(root)                 owners: administrator, alice
+└── chat               no owners of its own: the root owners run it
+    ├── g_chat_user    the group the application checks
+    ├── r_chat_user    the role that grants it
+    └── chat           the service that offers the role</code></pre></div>
+    <p>Owners manage their domain and everything below it: catalog entries, memberships, service accounts and approvals. If Alice makes the chat team's lead an owner of <code>chat</code>, that person manages Chat and nothing else. An owner of <code>chat</code> also manages <code>chat/bots</code>; an owner of <code>chat/bots</code> only that. People and LDAP operations belong to the root owners. Domains exist only in Grant: they are not LDAP subtrees, and owning one puts nobody in an application's groups.</p>
+  </div>
+
+  <div class="sub" id="services">
+    <h3>Services</h3>
+    <p>A <strong>service</strong> is a catalog entry people see in My account. Alice creates <code>chat</code>, with the display name <strong>Chat</strong> and the application's address, and offers <code>r_chat_user</code> through it. Dave then finds <strong>Chat user</strong> under <strong>Services</strong> and asks for it. A service offers active, requestable roles from its own domain and the domains below it.</p>
+    <p>A service configures nothing in the application itself: its LDAP connection and rules are set up separately (<a href="#connect">Connect the application</a>). Disabling a service hides it from My account and takes no access away. A service, <strong>Chat</strong>, describes an application to people; a service account, <code>chat_reader</code>, is what the application signs in to the directory with.</p>
+  </div>
+
+  <div class="sub" id="requests">
+    <h3>Requests and approvals</h3>
+    <p>Dave asks for <strong>Chat user</strong> in My account. Alice opens <strong>Approvals</strong> in management and approves it, and once enough approvals are in, Grant assigns <code>r_chat_user</code> to Dave. His LDAP membership follows at the next successful sync (<a href="#sync">Publishing to LDAP</a>).</p>
+    <p>The owners of the target's domain and of the domains above it decide, and so do people with a delegation to approve. Nobody approves their own request, or access for themselves. In management, people may also ask for a group or role on someone else's behalf; in My account only for themselves, and only for roles a service offers. Each group and role has three request settings:</p>
+    <div class="tablebox"><table class="ref">
+      <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>requestable</td><td><code>true</code></td><td>People may ask for it.</td></tr>
+        <tr><td>approvals_required</td><td><code>1</code></td><td>How many different approvers must agree.</td></tr>
+        <tr><td>direct_add</td><td><code>true</code></td><td>Owners may also add members without a request. Turn it off when every assignment must be approved.</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="sub" id="effective">
+    <h3>How access adds up</h3>
+    <p>Dave's <strong>effective groups</strong> are every active group he gets by any path: a direct membership, an assigned role, or a group that includes another. <strong>Effective access</strong> on his page shows each one and the path it comes by. If Alice makes <code>g_chat_admin</code> include <code>g_chat_user</code>, every Chat administrator also gets ordinary Chat access, and someone who has <code>g_chat_user</code> both directly and through a role keeps it until both are gone.</p>
+  </div>
+
+  <div class="sub" id="sync">
+    <h3>Publishing to LDAP</h3>
+    <p>Grant's database is the truth, and the directory a copy Grant keeps up to date. A <strong>sync</strong> runs when Grant starts and again five minutes after each run ends (<code>ldap.sync.interval</code>). Each run makes Grant's subtrees match the database:</p>
+    <ul class="plain">
+      <li>It creates missing users and groups, corrects their attributes, and writes every effective member straight into each group, so applications need not follow nested groups.</li>
+      <li>For a disabled person it removes every membership and keeps the entry and its password; with 389 DS's <code>nsAccountLock</code> configured, it also locks the entry, so the password stops working. A retired user's entry is deleted.</li>
+      <li>It deletes any user or group entry in its subtrees that it didn't create, so give Grant subtrees of its own.</li>
+    </ul>
+    <p>Two things hold a run back. A Grant that has never synced, and finds entries it didn't make, writes nothing until a root owner agrees to delete them (<a href="#first-sync">If the directory already has entries</a>). And a run that would take away more than 50 memberships, entries and account locks takes none of them away and is marked <strong>degraded</strong> (<a href="#degraded">Degraded sync</a>). <strong>System → Directory sync</strong> shows every run. Applications may cache what they read for longer.</p>
+  </div>
+
+  <div class="sub" id="delegations">
+    <h3>Delegations</h3>
+    <p>A <strong>delegation</strong> gives the holders of a role chosen actions in a domain and below it, if you like only for named groups or roles, without making them owners. <code>r_chat_onboarder</code> could allow managing memberships of, and approving requests for, <code>r_chat_user</code> only, so its holders help people onto Chat without editing the catalog. Being in an application's group gives no such rights. <a href="#onboarding">Delegating onboarding</a> walks through it.</p>
+  </div>
+
+  <div class="sub" id="who">
+    <h3>Who may do what</h3>
+    <div class="tablebox"><table>
+      <thead><tr><th>Who</th><th>May</th></tr></thead>
+      <tbody>
+        <tr><td>Root owner</td><td>Everything: people, every domain, LDAP operations, tokens and the full history.</td></tr>
+        <tr><td>Owner of a domain or one above it</td><td>Groups, roles, subdomains, memberships, requests and service accounts in that domain and below.</td></tr>
+        <tr><td>Holder of a delegation</td><td>Only its actions, in its domain and below, and only for its groups or roles if it names any.</td></tr>
+        <tr><td>Any active person</td><td>In management: read the catalog, ask for access, manage their own API tokens. In My account: their own profile, email and password, and requests for roles that services offer.</td></tr>
+        <tr><td>Service account</td><td>What its ownerships, memberships, roles and delegations give it, through the API only.</td></tr>
+        <tr><td>administrator</td><td>Everything. It is the built-in recovery account and cannot be changed or removed.</td></tr>
+      </tbody>
+    </table></div>
+    <p><a href="#always">Rules that always hold</a> lists what no permission can override.</p>
+  </div>
+
+  <div class="sub" id="built-in">
+    <h3>Built-in resources</h3>
+    <p>A new installation already has these, and none of them can be renamed, moved or retired. The domains, groups and roles are marked <strong>Built-in</strong>; <code>administrator</code>'s page says <strong>Recovery administrator</strong>.</p>
+    <div class="tablebox"><table class="ref">
+      <thead><tr><th>Resource</th><th>What it is for</th></tr></thead>
+      <tbody>
+        <tr><td>root domain, administrator</td><td>Running the installation, and recovery.</td></tr>
+        <tr><td>r_iam_user</td><td>Held by every ordinary user. A group added to it goes to every active user.</td></tr>
+        <tr><td>g_iam_user</td><td>Every active ordinary user is in it, so an application can require it to keep disabled users out.</td></tr>
+        <tr><td>ldap domain, g_ldap_reader</td><td>Members may read users and groups in the directory, never passwords (<a href="#connect">Connect the application</a>).</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="sub" id="disable">
+    <h3>Disable, retire and restore</h3>
+    <p><strong>Disable</strong> pauses a person, group or role and keeps its links. <strong>Retire</strong> also removes its memberships and assignments; restoring it keeps its name and number but not those links. Before either, Grant shows who would lose access. Disabling a person ends their Grant sessions and tokens at once, and their directory access at the next successful sync; <a href="#offboarding">Offboarding someone</a> has the whole procedure.</p>
+  </div>
+
+  <div class="sub" id="history">
+    <h3>History</h3>
+    <p>Grant records who changed what, when, and through which interface. Owners see the history of what they manage, root owners all of it. Passwords and tokens are never in it.</p>
+  </div>
+</section>
+
+<!-- ================================================================================================ SECURITY -->
+<section class="chapter" id="security">
+  <h2>Security model</h2>
+  <p>What Grant promises, and what someone who gets a password, a mailbox or a browser can and cannot do. Every way into Grant (management, the API, My account and the command line) calls the same commands, and each command checks authority itself. Hiding a button is never the protection.</p>
+
+  <div class="sub" id="always">
+    <h3>Rules that always hold</h3>
+    <ul class="plain">
+      <li>Only active people own the root domain; never a service account.</li>
+      <li>Nobody approves their own request, or access for themselves.</li>
+      <li>A delegation never gives more than its creator has.</li>
+      <li>A delegation never reaches the people who administer Grant. Someone who owns a domain or holds a delegation is managed by root owners only: no delegation lets its holders change that person's email, send them a set-password link, or disable or retire them.</li>
+      <li>Only the owners who may create a delegation decide who holds a role that carries one. Managing members or approving requests isn't enough, even for oneself.</li>
+      <li>Only root owners choose a UID or GID number, and only they change a group's <a href="#reset-off">email password reset</a>.</li>
+      <li>Grant writes only its own subtrees of the directory, and never takes over an entry somebody else made.</li>
+    </ul>
+  </div>
+
+  <div class="sub" id="sign-in">
+    <h3>Sign-in, sessions and tokens</h3>
+    <p>Each site signs people in one way, set in <code>grant.yaml</code>: with their directory username and password, or through an OpenID Connect provider (<a href="#oidc">Single sign-on</a>). Only active people sign in: never service accounts, and never <code>administrator</code>, which has its own form at <code>/login/break-glass</code>. A site that uses OIDC accepts no directory password for sign-in.</p>
+    <p>OIDC uses the authorization code flow with PKCE, checks the token's signature, issuer, audience and nonce, and completes only in the browser that began it. A person is linked to their provider identity at their first sign-in and known by it afterwards. Groups or roles from the provider give nothing in Grant. With <code>force_login</code>, Grant asks the provider to sign the person in again and checks <code>auth_time</code> to see that it did.</p>
+    <p>Wrong passwords lock a username, whether or not it exists, and an unknown username takes as long to refuse as a wrong password (<a href="#ref-ldap">the sign-in timing entry</a>). The two sites count apart, so the public site can never lock anyone out of management:</p>
+    <div class="tablebox"><table>
+      <thead><tr><th></th><th>Management</th><th>My account</th></tr></thead>
+      <tbody>
+        <tr><td>Lock</td><td>Five attempts within 15 minutes lock the username for a minute, and each further attempt locks it again.</td><td>The first 4 wrong passwords are free. Each one after that locks the username twice as long as the last: 1 minute, 2, 4, up to an hour.</td></tr>
+        <tr><td>Many at once</td><td>Counted before the password is checked, so no more than five get through.</td><td>Attempts at one username run one at a time.</td></tr>
+        <tr><td>Cleared</td><td>When the person signs in.</td><td>A day after the last wrong password. Signing in doesn't clear it, or a guesser would start afresh each time the person signs in: about 34 tries a day.</td></tr>
+        <tr><td>Locked out by a stranger</td><td>The username waits out its lock.</td><td>A browser that has signed in to the account before may still try. It carries a random token, <code>__Host-grant_account_browser</code>, kept a year and forgotten after 5 wrong passwords in a row; the token alone grants nothing.</td></tr>
+      </tbody>
+    </table></div>
+    <p>My account also limits sign-in attempts per visitor address, an IPv6 address counting as its /64 and its /48. The recovery form at <code>/login/break-glass</code> counts per visitor address only, so nobody else's wrong guesses keep <code>administrator</code> out (but see <a href="#known-limits">Known limits</a>).</p>
+    <p><strong>Sessions</strong> end after 30 minutes without use, and after eight hours at most. Their secrets are random and stored only as hashes. Cookies are <code>HttpOnly</code>, and with HTTPS also <code>Secure</code> with the <code>__Host-</code> prefix; My account's are <code>SameSite=Strict</code>, except the one that brings a single sign-on back from the provider, which is <code>Lax</code>. Every form is protected against cross-site requests, and My account refuses to be shown inside another site's page. Changing a person's password or status ends their sessions and cancels their open email links; changing their email cancels the links. Which configuration changes end sessions is in <a href="#oidc">Single sign-on</a>.</p>
+    <p><strong>API tokens</strong> are made and revoked in management, never through the API. A token is shown once and stored as a hash, and acts with its owner's current rights: a disabled owner's tokens stop working, and retiring the owner revokes them for good.</p>
+    <div class="tablebox"><table>
+      <thead><tr><th>Owner</th><th>Tokens</th><th>Expiry</th><th>Managed by</th></tr></thead>
+      <tbody>
+        <tr><td>Person</td><td>Any number</td><td>Optional</td><td>That person, or a root owner</td></tr>
+        <tr><td>Service account</td><td>Any number</td><td>Optional</td><td>The owners of its domain, or a root owner</td></tr>
+        <tr><td>Root owner</td><td>One at a time</td><td>At most 24 hours</td><td>That root owner, or another root owner</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="sub" id="stored">
+    <h3>Stored credentials</h3>
+    <ul class="plain">
+      <li><strong>People's passwords</strong> are never stored in Grant: they live in the directory.</li>
+      <li><strong>Service-account passwords</strong> are made by Grant and kept encrypted with <code>service_account_encryption_key</code>, so people with permission can show them again. The key isn't in the database: a database backup alone reveals no password, and losing the key loses every stored password. Every reveal and change is recorded.</li>
+      <li><strong><code>administrator</code></strong> has no directory entry and no email. Its password is <code>management_ui.admin_password</code>; Grant keeps only a hash of it, in memory, and every restart ends its sessions.</li>
+      <li><strong>Sessions, API tokens and email links</strong> are stored only as hashes. A queued email holds its link in the database until it is sent.</li>
+    </ul>
+  </div>
+
+  <div class="sub" id="directory-safety">
+    <h3>The directory</h3>
+    <p>An entry is Grant's own when its name, its place and its UID or GID are the ones Grant gave it. Grant never takes over an entry somebody else made: if one uses the name of a Grant user or group, Grant deletes it at one sync and creates its own at the next. So creating an account in Grant never gives access to one that was already in the directory, and a service-account password is never written to such an account.</p>
+    <p>Applications read the directory as members of <code>g_ldap_reader</code>, which may read <a href="#ref-ldap">a fixed list of attributes</a> and no password or password hash. Grant's own directory account has full rights in its subtrees, hashes included: protect <code>ldap.bind_password</code> as you protect the passwords themselves.</p>
+  </div>
+
+  <div class="sub" id="my-account-safety">
+    <h3>My account on the internet</h3>
+    <ul class="plain">
+      <li><strong>Apart from management.</strong> A My account session never works in management or the API, not even an administrator's, and every action takes the person from their session, so no form can name someone else. It has its own small database pool and its own limits per visitor address; limits on the total always leave each address a few attempts of its own, so heavy traffic from elsewhere can't lock anyone out. A person can make or withdraw at most 30 requests an hour.</li>
+      <li><strong>Email links</strong> are random, single-use and stored only as hashes, and their secret is in the URL fragment, which browsers never send to a server. Opening a link changes nothing until the person presses a button, so mail scanners can't use one up or confirm an address.</li>
+      <li><strong>A new password.</strong> Changing a password needs the current one; a reset link needs a confirmed address, or an administrator who hands it over. Either way, Grant first signs the person out of every browser and cancels their open links, then writes the new password to the directory once; API tokens keep working. Once the directory accepts it, Grant queues a notice to the person's confirmed address in the same transaction that records the change, so someone with a stolen password and a signed-in browser can't change it unnoticed.</li>
+      <li><strong>Forgot password</strong> answers the same whether or not the username exists. A person gets one link at a time: while a link still works (30 minutes, unused), or the reset it opened is under way, asking again sends nothing. The limit follows the link, not the clock, so nobody can use up a person's allowance and leave them without one. A visitor may ask 5 times in 15 minutes and is then told to wait, with <code>429</code>. Beyond each visitor's first three, requests are also limited to 1,000 in total every 15 minutes; one over that is dropped and answered like any other.</li>
+      <li><strong>A mailbox is enough</strong> to reset a person's password, unless a group turns that off for them (<a href="#reset-off">Turning off email password reset</a>).</li>
+      <li><strong>Behind a proxy</strong>, Grant believes forwarded addresses only from the proxies listed, and refuses any request whose headers it can't account for (<a href="#proxy">My account behind a proxy or CDN</a>).</li>
+    </ul>
+  </div>
+
+  <div class="sub" id="known-limits">
+    <h3>Known limits</h3>
+    <ul class="plain">
+      <li><strong>Guessing against LDAP.</strong> The people's password policy has no lockout in the directory. Grant limits guessing at its own forms; an application that checks passwords against the directory must limit it itself.</li>
+      <li><strong>The recovery form behind a proxy.</strong> Every visitor then shares the proxy's address, so anyone's failed attempts can keep <code>administrator</code> locked out of <code>/login/break-glass</code>. Keep management on a private address.</li>
+      <li><strong>History in PostgreSQL.</strong> Nothing in Grant edits or deletes history, but anyone who can write to the database could. Export it to separate storage if you need tamper evidence.</li>
+      <li><strong>Revocation follows the sync</strong>, and sessions other applications issued are theirs to end (<a href="#offboarding">Offboarding someone</a>).</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ================================================================================================ START -->
+<section class="chapter" id="start">
+  <h2>Getting started</h2>
+  <p>From a demo on your laptop to an installation that one application relies on. Follow the sections in order the first time. The examples use these names:</p>
+  <ul class="plain">
+    <li>People use My account at <code>https://grant.example.org</code>, on the internet.</li>
+    <li>Owners use management at <code>https://grant-admin.example.org:8443</code>, on a private address of the Docker host, <code>10.0.0.5</code>.</li>
+    <li>The directory's suffix is <code>dc=example,dc=org</code>.</li>
+  </ul>
+
+  <div class="sub" id="try">
+    <h3>Try it locally</h3>
+    <p>The demo runs Grant with PostgreSQL, 389 Directory Server and a mail capture, Mailpit, which keeps every message and sends none. It needs Docker with Compose. From a checkout of the repository:</p>
+    <div class="cmd"><pre><code>docker compose -f examples/compose.yaml up -d --build
+docker compose -f examples/compose.yaml ps --all</code></pre></div>
+    <p>Grant should be healthy, and <code>seed</code> should show <code>Exited (0)</code>: it has created Alice, Dave and a Chat catalog, and Dave has asked for Chat. Every connection is plain HTTP, LDAP or SMTP, and the disposable passwords are in <code>examples/compose.yaml</code>.</p>
+    <div class="tablebox"><table>
+      <thead><tr><th>Site</th><th>Address</th></tr></thead>
+      <tbody>
+        <tr><td>Management</td><td><code>http://localhost:8080</code></td></tr>
+        <tr><td>My account</td><td><code>http://127.0.0.1:8081</code></td></tr>
+        <tr><td>Captured email</td><td><code>http://127.0.0.1:8025</code></td></tr>
+      </tbody>
+    </table></div>
+    <p>Use the addresses as shown: the two sites need different host names to keep their cookies apart. The demo syncs every ten seconds.</p>
+    <ol class="steps">
+      <li>In the captured email, open <strong>Set your Grant password</strong> for <code>alice@example.test</code> and choose a password.</li>
+      <li>Sign in to management as <code>alice</code>, a root owner.</li>
+      <li>Dave's request waits under <strong>Approvals</strong>. Approve it there, or <a href="#example">through the API</a>; then set Dave's password from his email and see his Chat role in My account.</li>
+    </ol>
+    <p>To build it all yourself instead, start without the seed, and sign in at <code>http://localhost:8080/login/break-glass</code> as <code>administrator</code> with <code>GRANT_ADMIN_PASSWORD</code> from <code>compose.yaml</code>. To stop the demo, or to delete all its data:</p>
+    <div class="cmd"><pre><code><span class="c"># a fresh demo without the seed</span>
+docker compose -f examples/compose.yaml down --volumes --remove-orphans
+docker compose -f examples/compose.yaml up -d --build grant
+<span class="c"># stop, keeping the data</span>
+docker compose -f examples/compose.yaml down --remove-orphans</code></pre></div>
+    <p>PostgreSQL and 389 DS keep the passwords they started with: after changing one in <code>compose.yaml</code>, delete the data.</p>
+  </div>
+
+  <div class="sub" id="before">
+    <h3>Before you start</h3>
+    <div class="tablebox"><table>
+      <thead><tr><th>What</th><th>Needs</th></tr></thead>
+      <tbody>
+        <tr><td>Docker host</td><td>Linux on amd64, for the image <code>ghcr.io/kabsdk/grant</code>.</td></tr>
+        <tr><td>Database</td><td>PostgreSQL 18 or later, with a database and login of its own:<br><code>CREATE ROLE "grant" LOGIN PASSWORD 'CHANGE_ME';</code><br><code>CREATE DATABASE "grant" OWNER "grant";</code></td></tr>
+        <tr><td>Directory</td><td>389 Directory Server with a suffix, its LDAPI socket enabled, and its administrator's DN and password.</td></tr>
+        <tr><td>Mail</td><td>An SMTP relay, for set-password and reset links.</td></tr>
+        <tr><td>Names</td><td>A host name and certificate for each site. They must differ, to keep the sites' cookies apart.</td></tr>
+      </tbody>
+    </table></div>
+    <p class="note"><span><strong>With OpenLDAP</strong>, the preparation script doesn't apply: create Grant's account and its three subtrees yourself, give the account full rights in them, and let <code>g_ldap_reader</code> read users and groups. Leave out <code>selfservice_ui</code> and <code>ldap.account_lock_attribute</code>, and set people's passwords with the directory's own tools, or sign them in with OIDC.</span></p>
+  </div>
+
+  <div class="sub" id="prepare">
+    <h3>Prepare the directory</h3>
+    <p>On the directory host, <code>scripts/ldap/prepare-389ds.sh</code> from the release creates Grant's account, subtrees and access rules. It is one file: copy it over and <code>chmod 0755</code> it. It needs Bash 4, the OpenLDAP command-line clients (<code>openldap-clients</code> or <code>ldap-utils</code>) and access to the LDAPI socket, whose path is in the instance's <code>nsslapd-ldapifilepath</code>. Set all nine variables, then preview:</p>
+    <div class="cmd"><pre><code>export LDAP_SOCKET='/run/slapd-localhost.socket'
+export LDAP_ADMIN_DN='cn=Directory Manager'
+export LDAP_ADMIN_PASSWORD='REPLACE_WITH_DIRECTORY_ADMIN_PASSWORD'
+export LDAP_SUFFIX='dc=example,dc=org'
+export LDAP_BIND_DN='uid=grant,ou=system,dc=example,dc=org'
+export GRANT_LDAP_PASSWORD='REPLACE_WITH_GRANTS_DIRECTORY_PASSWORD'
+export LDAP_USERS_BASE_DN='ou=people,dc=example,dc=org'
+export LDAP_SERVICE_ACCOUNTS_BASE_DN='ou=services,dc=example,dc=org'
+export LDAP_GROUPS_BASE_DN='ou=groups,dc=example,dc=org'
+./prepare-389ds.sh --dry-run</code></pre></div>
+    <p>The preview checks the credentials and looks for conflicts without writing. The four units must be separate, directly below the suffix, with plain ASCII names. The script changes these, some of them for the whole server, so agree them with the directory's administrator if the instance is shared:</p>
+    <div class="tablebox"><table>
+      <thead><tr><th>Where</th><th>Change</th></tr></thead>
+      <tbody>
+        <tr><td><code>cn=config</code></td><td>Local password policies on, global policy inheritance off, dynamic plugins on</td></tr>
+        <tr><td>MemberOf plugin</td><td>Enabled for <code>member</code>, so applications can search <code>memberOf</code></td></tr>
+        <tr><td>People, service-account and group units</td><td>Created if missing; Grant's account gets full rights in them</td></tr>
+        <tr><td>People unit</td><td>A password policy; people can't write their own <code>userPassword</code> directly</td></tr>
+        <tr><td>System unit</td><td>Created if missing, with Grant's account and its password</td></tr>
+        <tr><td>Suffix</td><td>Members of <code>g_ldap_reader</code> may read <a href="#ref-ldap">the attributes applications need</a>, and nothing else</td></tr>
+      </tbody>
+    </table></div>
+    <div class="cmd"><pre><code>./prepare-389ds.sh --apply</code></pre></div>
+    <p>It ends with <code>Preparation complete; the ordinary Grant account can bind.</code> and <code>Changed: yes</code>, then the DNs for <code>grant.yaml</code>. Run again, it keeps existing credentials and rules and says <code>Changed: no</code> when nothing had to change; after a failure, fix what it reports and run it again. If groups had members before MemberOf was enabled, run 389 DS's MemberOf fixup task before connecting applications that search <code>memberOf</code>.</p>
+    <p>If the directory runs in a container, run the script in one that shares its data volume, with the socket's path inside that volume (<code>/data/run/slapd-localhost.socket</code> for the official image):</p>
+    <div class="cmd"><pre><code>docker run --rm --volumes-from my-ldap \
+  --mount type=bind,src="$PWD/prepare-389ds.sh",dst=/prepare-389ds.sh,readonly \
+  -e LDAP_SOCKET -e LDAP_ADMIN_DN -e LDAP_ADMIN_PASSWORD -e LDAP_SUFFIX \
+  -e LDAP_BIND_DN -e GRANT_LDAP_PASSWORD -e LDAP_USERS_BASE_DN \
+  -e LDAP_SERVICE_ACCOUNTS_BASE_DN -e LDAP_GROUPS_BASE_DN \
+  alpine:3.24 sh -ec 'apk add --no-cache bash openldap-clients &amp;&amp; exec /prepare-389ds.sh --apply'</code></pre></div>
+  </div>
+
+  <div class="sub" id="configure">
+    <h3>Write the configuration</h3>
+    <p>Everything else happens on the Docker host. In a directory of its own, write <code>grant.yaml</code>:</p>
+    <div class="cmd"><pre><code id="grant-yaml">database:
+  url: ${GRANT_DATABASE_URL}
+
+service_account_encryption_key: ${GRANT_SERVICE_ACCOUNT_ENCRYPTION_KEY}
+
+ldap:
+  url: ldaps://ldap.example.org
+  account_lock_attribute: nsAccountLock
+  allow_empty_groups: true
+  bind_dn: uid=grant,ou=system,dc=example,dc=org
+  bind_password: ${GRANT_LDAP_PASSWORD}
+  users_base_dn: ou=people,dc=example,dc=org
+  service_accounts_base_dn: ou=services,dc=example,dc=org
+  groups_base_dn: ou=groups,dc=example,dc=org
+
+management_ui:
+  public_url: https://grant-admin.example.org:8443
+  listen:
+    address: 0.0.0.0
+  tls:
+    cert_file: /etc/grant/tls/grant-admin.crt
+    key_file: /etc/grant/tls/grant-admin.key
+  admin_password: ${GRANT_ADMIN_PASSWORD}
+  sign_in:
+    method: ldap
+
+selfservice_ui:
+  public_url: https://grant.example.org
+  listen:
+    address: 0.0.0.0
+  tls:
+    cert_file: /etc/grant/tls/grant.crt
+    key_file: /etc/grant/tls/grant.key
+  sign_in:
+    method: ldap
+  mail:
+    from: grant@example.org
+    smtp: smtp.example.org:465
+    tls: implicit
+    username: grant
+    password: ${GRANT_SMTP_PASSWORD}</code></pre></div>
+    <ul class="plain">
+      <li><code>ldap</code> holds what you gave the preparation script; <code>account_lock_attribute</code> and <code>allow_empty_groups</code> are what 389 DS needs. For a private CA, add <code>ca_file</code>. An <code>ldap://</code> address uses STARTTLS.</li>
+      <li><code>service_account_encryption_key</code> encrypts the service-account passwords Grant keeps. Without it Grant can't make them, and losing it loses them all: <a href="#backups">back it up</a> apart from the database.</li>
+      <li><code>selfservice_ui</code> is My account. Listening on <code>0.0.0.0</code> is inside the container; the start command decides who reaches each site.</li>
+    </ul>
+    <p>Put the secrets in <code>grant.env</code>, and keep it out of version control:</p>
+    <div class="cmd"><pre><code>GRANT_DATABASE_URL=postgres://grant:CHANGE_ME@db.example.org:5432/grant?sslmode=require
+GRANT_SERVICE_ACCOUNT_ENCRYPTION_KEY=REPLACE_WITH_THE_OUTPUT_OF_openssl_rand_-base64_32
+GRANT_LDAP_PASSWORD=REPLACE_WITH_THE_PASSWORD_FROM_THE_PREPARATION
+GRANT_ADMIN_PASSWORD=REPLACE_WITH_A_RECOVERY_PASSWORD_OF_AT_LEAST_8_CHARACTERS
+GRANT_SMTP_PASSWORD=REPLACE_WITH_YOUR_RELAY_PASSWORD</code></pre></div>
+    <p>Put the certificates and keys in <code>tls/</code>. The container runs as UID and GID <code>65532</code>, which must be able to read <code>grant.yaml</code> and everything in <code>tls/</code>. <a href="#ref-config">Configuration</a> lists every setting, and what to change without TLS.</p>
+  </div>
+
+  <div class="sub" id="run">
+    <h3>Start Grant</h3>
+    <div class="cmd"><pre><code>docker run -d --name grant --restart unless-stopped \
+  --env-file ./grant.env \
+  --publish 10.0.0.5:8443:8080 \
+  --publish 443:8081 \
+  --mount type=bind,src="$PWD/grant.yaml",dst=/etc/grant/grant.yaml,readonly \
+  --mount type=bind,src="$PWD/tls",dst=/etc/grant/tls,readonly \
+  ghcr.io/kabsdk/grant:v0.1.0</code></pre></div>
+    <p>Inside the container, management listens on 8080 and My account on 8081, so this publishes management on the private address only. Grant creates its tables and the built-in <code>administrator</code>; <code>docker logs grant</code> shows why if it stops.</p>
+  </div>
+
+  <div class="sub" id="first-sync">
+    <h3>If the directory already has entries</h3>
+    <p>Read this before you sign in. A Grant that has never synced has made nothing in the directory. If its subtrees are empty, it starts by itself. If it finds user or group entries there, it writes nothing and waits: that may be a directory you want it to take over, or a Grant connected to the wrong database.</p>
+    <p><strong>System → Directory sync</strong> then says <strong>Sync has not started</strong> and lists what it found. If you expected empty subtrees, or a Grant that already holds your users, don't agree: check <code>database.url</code> and the <code>ldap</code> settings. To let Grant take the subtrees over, a root owner chooses <strong>Delete them and start syncing</strong>. Grant deletes those entries, with the passwords in them, creates its own, and from then on deletes whatever it doesn't know without asking. If more entries turn up than the root owner agreed to, it asks again.</p>
+    <p>Grant doesn't import users or groups. To move to Grant from the directory you have:</p>
+    <ol class="steps">
+      <li>Recreate your people, service accounts, groups and roles in Grant. To keep someone's file ownership on your servers, a root owner creates them <a href="#ref-api">through the API</a> with their existing <code>uid_number</code>, and groups with their <code>gid_number</code>. Do this first: your own account too, since a number never changes later.</li>
+      <li>Stop whatever else gives out numbers or writes users and groups. In 389 DS, Grant replaces Distributed Numeric Assignment, Auto Membership and Referential Integrity; keep MemberOf.</li>
+      <li>Agree to delete the old entries, as above.</li>
+      <li>People choose a new password from their <strong>Set your Grant password</strong> email. Give applications the new service-account passwords, and <a href="#connect">point them at Grant's groups</a>.</li>
+    </ol>
+  </div>
+
+  <div class="sub" id="first-sign-in">
+    <h3>Sign in and become root owner</h3>
+    <p>Open <code>/login/break-glass</code> on the management site and sign in as <code>administrator</code> with <code>GRANT_ADMIN_PASSWORD</code>. <strong>System → Directory sync</strong> should show a successful run, and <strong>System → Password rules</strong> applied rules. Then make your own account:</p>
+    <ol class="steps">
+      <li>Under <strong>Users → Create user</strong>, enter your username, display name and email. Keep <strong>Account kind</strong> at <strong>Person</strong> and <strong>Send a welcome email</strong> ticked, and save.</li>
+      <li>Under <strong>Domains</strong>, open the root domain, enter your username under <strong>Owners</strong> and choose <strong>Add owner</strong>.</li>
+      <li>Wait until <strong>System → Directory sync</strong> shows a successful run that started after step 1. Then follow <strong>Set your Grant password</strong> in your email. Before that run, the page says Grant is temporarily unavailable; the link keeps working.</li>
+      <li>Sign out, and sign in to management as yourself. Your session shows <strong>root owner</strong>.</li>
+    </ol>
+  </div>
+
+  <div class="sub" id="example">
+    <h3>Give Dave access to Chat</h3>
+    <p>Alice gives Dave access to Chat through a request and an approval, as in <a href="#concepts">How access works</a>. On the demo, start without the seed (<a href="#try">Try it locally</a>), and find the emails in the mail capture. As Alice, a root owner, in management:</p>
+    <ol class="steps">
+      <li><strong>Dave.</strong> Under <strong>Users → Create user</strong>: name <code>dave</code>, display name <code>Dave</code>, email <code>dave@example.test</code>, kind <strong>Person</strong>, <strong>Send a welcome email</strong> ticked. Dave sets his password from his email after the next sync.</li>
+      <li><strong>The domain.</strong> Under <strong>Domains → Create domain</strong>: inside the root, name <code>chat</code>, display name <code>Chat</code>. Leave <strong>Owners</strong> empty: root owners already run it.</li>
+      <li><strong>The group and role.</strong> Under <strong>Groups → Create group</strong>: <code>g_chat_user</code>, <code>Chat users</code>, domain <code>chat</code>. Under <strong>Roles → Create role</strong>: <code>r_chat_user</code>, <code>Chat user</code>, domain <code>chat</code>. On the role's page, under <strong>Groups</strong>, add <code>g_chat_user</code>. The role is requestable and needs one approval.</li>
+      <li><strong>The service.</strong> Under <strong>Services → Create service</strong>: name <code>chat</code>, display name <code>Chat</code>, domain <code>chat</code>, a description and the address <code>https://chat.example.org</code>. Under <strong>Roles people can request</strong>, add <code>r_chat_user</code>.</li>
+      <li><strong>The request.</strong> In another browser, Dave signs in to My account, opens <strong>Services</strong> and chooses <strong>Request</strong> beside <strong>Chat user</strong>. Alice opens <strong>Approvals</strong>, selects the request and chooses <strong>Approve</strong>, and Dave holds the role.</li>
+      <li><strong>The result.</strong> Dave's <strong>Effective access</strong> lists <code>g_chat_user</code>, through <code>r_chat_user</code>, and <code>g_iam_user</code>. After the next successful sync, <strong>System → Directory explorer</strong> shows Dave's DN in <code>g_chat_user</code>'s <code>member</code>. The application still has to check it: <a href="#connect">Connect the application</a>.</li>
+    </ol>
+    <p><strong>Through the API</strong>, everything above is a <code>POST</code> with a JSON body and an <code>Idempotency-Key</code>, or a <code>PUT</code> with no body for a relationship; <code>examples/seed.sh</code> makes every call in order. To approve Dave's request on the seeded demo, Alice makes a token under <strong>API tokens</strong> on her own page, for an hour, and with <code>curl</code> and <code>jq</code>:</p>
+    <div class="cmd"><pre><code>export GRANT_API_TOKEN='grant_REPLACE_WITH_ALICES_TOKEN'
+api=http://localhost:8080/api/v1
+auth="Authorization: Bearer $GRANT_API_TOKEN"
+request_id=$(curl --fail-with-body -sS -H "$auth" "$api/access-requests?view=approvals" \
+  | jq -er '.access_requests[] | select(.subject == "dave") | .uid')
+curl --fail-with-body -sS -H "$auth" -H 'Content-Type: application/json' \
+  -d '{"type":"approval_decision","decision":"approve","reason":"Dave has joined the team."}' \
+  "$api/access-requests/$request_id/decisions"
+curl --fail-with-body -sS -H "$auth" "$api/users/dave/effective-groups" | jq '.groups[].name'</code></pre></div>
+    <p>The last call lists <code>g_chat_user</code> and <code>g_iam_user</code>: what Grant calculated. Check the directory as in step 6.</p>
+  </div>
+
+  <div class="sub" id="connect">
+    <h3>Connect the application</h3>
+    <p>The application reads the directory with a service account of its own, and requires the group. As an owner of the <code>chat</code> domain:</p>
+    <ol class="steps">
+      <li>Under <strong>Users → Create user</strong>, choose <strong>Service account</strong>: name <code>chat_reader</code>, display name <code>Chat directory reader</code>, domain <code>chat</code>.</li>
+      <li>A root owner, or an owner of the built-in <code>ldap</code> domain, adds <code>chat_reader</code> to <code>g_ldap_reader</code> under <strong>Groups</strong>.</li>
+      <li>After the next successful sync, <strong>Show password</strong> on the account's page gives its directory password. Its bind DN is <code>uid=chat_reader,ou=services,dc=example,dc=org</code>.</li>
+    </ol>
+    <div class="tablebox"><table>
+      <thead><tr><th>Application setting</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td>LDAP URL and trust</td><td><code>ldaps://ldap.example.org</code>, trusting the directory's CA</td></tr>
+        <tr><td>Bind DN and password</td><td><code>chat_reader</code>'s</td></tr>
+        <tr><td>User base and username attribute</td><td><code>ou=people,dc=example,dc=org</code>, <code>uid</code></td></tr>
+        <tr><td>User filter</td><td><code>(&amp;(objectClass=inetOrgPerson)(uid=USERNAME)(memberOf=cn=g_chat_user,ou=groups,dc=example,dc=org))</code></td></tr>
+        <tr><td>Group base, name and member attributes</td><td><code>ou=groups,dc=example,dc=org</code>, <code>cn</code>, <code>member</code></td></tr>
+      </tbody>
+    </table></div>
+    <p>Replace <code>USERNAME</code> with the application's placeholder. If it finds the user first and checks groups apart, require <code>g_chat_user</code> there: a disabled person loses every group at the next sync, so requiring one keeps them out. The <code>memberOf</code> filter needs the MemberOf plugin the preparation enabled; with OpenLDAP, use group searches or its membership overlay. On the demo, join the network <code>grant-dev_default</code>, use <code>ldap://389ds:3389</code> and <code>dc=example,dc=test</code>.</p>
+    <p>Then check the whole flow with a test person: without the role they can't sign in to the application; after approval and a successful sync they can; disabled, after the next sync, they can't, and with <code>nsAccountLock</code> configured a password bind as them fails too. Sessions the application already gave them are its own to end.</p>
+  </div>
+
+  <div class="sub" id="alerts">
+    <h3>Health checks and alerts</h3>
+    <div class="tablebox"><table>
+      <thead><tr><th>Check</th><th>Answers</th><th>For</th></tr></thead>
+      <tbody>
+        <tr><td><code>GET /api/v1/health</code> on management</td><td><code>200</code> while the process runs</td><td>Liveness</td></tr>
+        <tr><td><code>GET /api/v1/ready</code> on management</td><td><code>200</code> when PostgreSQL is reachable and up to date, otherwise <code>503</code></td><td>Readiness</td></tr>
+        <tr><td><code>GET /ready</code> on My account</td><td><code>204</code> under the same conditions, otherwise <code>503</code></td><td>Readiness of the public site</td></tr>
+        <tr><td><code>GET /api/v1/metrics</code> on management</td><td><a href="#ref-metrics">Metrics</a> in the Prometheus format</td><td>Alerting</td></tr>
+      </tbody>
+    </table></div>
+    <p>None needs a token. Readiness ignores the directory on purpose: Grant keeps working while it is away, and catches up. Don't use readiness for liveness, or a database outage restarts Grant in a loop. My account answers only requests for its own host name, and behind a proxy only through it, so send its probe the way visitors come. Revoking access depends on the sync, so alert on it; make the second rule's window a few times <code>ldap.sync.interval</code>:</p>
+    <div class="cmd"><pre><code>grant_ldap_sync_status{status=~"failed|degraded|waiting"} == 1
+time() - grant_ldap_sync_last_success_timestamp_seconds &gt; 1800
+grant_password_rules_applied == 0
+grant_account_mail_failed &gt; 0</code></pre></div>
+  </div>
+
+  <div class="sub" id="proxy">
+    <h3>My account behind a proxy or CDN</h3>
+    <p>With an <code>https://</code> public URL, My account either serves TLS itself or sits behind a reverse proxy. For a proxy at <code>10.0.0.6</code>, leave out <code>selfservice_ui.tls</code>, list the proxy, and publish the port for it only (<code>--publish 10.0.0.5:8081:8081</code> instead of <code>--publish 443:8081</code>):</p>
+    <div class="cmd"><pre><code>selfservice_ui:
+  public_url: https://grant.example.org
+  listen:
+    address: 0.0.0.0
+  trusted_proxies:
+    - 10.0.0.6/32</code></pre></div>
+    <p>A proxy on the same host or in a container arrives from another address, such as Docker's gateway; the log then says <code>it came from an address outside selfservice_ui.trusted_proxies</code> and names it. Grant is strict about what the proxy sends, because its limits depend on the visitor's address. Every request must:</p>
+    <ul class="plain">
+      <li>come from an address in <code>trusted_proxies</code>;</li>
+      <li>carry the public URL's host, with its port if it has one, in <code>Host</code> and in exactly one <code>X-Forwarded-Host</code>;</li>
+      <li>carry exactly one <code>X-Forwarded-Proto</code>, <code>https</code> for an <code>https://</code> public URL;</li>
+      <li>carry an <code>X-Forwarded-For</code> naming the visitor, with no empty or unreadable address up to it. Read from the right, the first address outside <code>trusted_proxies</code> is the visitor, and everything left of it is ignored; if all are trusted, as for a probe on the proxy's host, the visitor is the first;</li>
+      <li>carry no other <code>X-Forwarded-*</code> header and no <code>Forwarded</code>.</li>
+    </ul>
+    <p>Anything else gets <code>403 Unavailable.</code>, and the log names the rule, at most once a minute per rule, for example <code>refused a request with 403: it has an X-Forwarded header Grant doesn't accept: "X-Forwarded-Port"</code>. For nginx:</p>
+    <div class="cmd"><pre><code>location / {
+    proxy_pass http://10.0.0.5:8081;
+    proxy_set_header Host grant.example.org;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-Host grant.example.org;
+    proxy_set_header Forwarded "";
+}</code></pre></div>
+    <p>A proxy that adds <code>X-Forwarded-Port</code> or <code>X-Forwarded-Server</code> by default, as Traefik does, must be told to drop them. So must any other forwarding header a visitor's own network adds.</p>
+    <p><strong>A CDN in front of the proxy</strong> sends the visitor's address in <code>X-Forwarded-For</code>, and the proxy must then append the CDN's address instead of replacing the header (in nginx, <code>$proxy_add_x_forwarded_for</code> in place of <code>$remote_addr</code>). List the CDN's published networks in <code>trusted_proxies</code> as well, and Grant skips them. List only a CDN that can't be bypassed, and whose forwarding headers the proxy accepts: an address in <code>trusted_proxies</code> is believed about the next one to its left.</p>
+    <p><strong>Management behind a proxy</strong>: leave out <code>management_ui.tls</code>, keep its <code>https://</code> public URL, and publish 8080 for the proxy. It has no such rules, but every visitor then shares the proxy's address (<a href="#known-limits">Known limits</a>).</p>
+  </div>
+
+  <div class="sub" id="oidc">
+    <h3>Single sign-on</h3>
+    <p>Turn on OIDC after Grant works with directory sign-in. The provider says who someone is; Grant still decides what they may do. At one issuer, make a confidential web client for each site, with the authorization code flow and S256 PKCE:</p>
+    <div class="tablebox"><table>
+      <thead><tr><th>Client</th><th>Redirect URL</th></tr></thead>
+      <tbody>
+        <tr><td><code>grant-management</code></td><td><code>https://grant-admin.example.org:8443/login/oidc/callback</code></td></tr>
+        <tr><td><code>grant-selfservice</code></td><td><code>https://grant.example.org/login/oidc/callback</code></td></tr>
+      </tbody>
+    </table></div>
+    <p>Grant sends the client secret with HTTP Basic (<code>client_secret_basic</code>) and asks for <code>openid profile</code>. The ID token itself must carry the username claim, by default <code>preferred_username</code>, matching the Grant username exactly (<code>alice</code>, not <code>alice@example.org</code>). With <code>force_login</code>, the provider must honour a fresh sign-in and return a current <code>auth_time</code>; test that before relying on it.</p>
+    <div class="cmd"><pre><code>management_ui:
+  sign_in:
+    method: oidc
+    oidc:
+      issuer: https://auth.example.org/realms/staff
+      client_id: grant-management
+      client_secret: ${GRANT_MANAGEMENT_OIDC_SECRET}
+      username_claim: preferred_username
+      force_login: true</code></pre></div>
+    <p>Give <code>selfservice_ui.sign_in</code> the same issuer, its own client and a secret of its own, such as <code>GRANT_SELFSERVICE_OIDC_SECRET</code>, then <a href="#config-change">recreate the container</a>. Changing either site's method, issuer, <code>client_id</code>, <code>username_claim</code> or public URL, or the <code>ldap</code> connection, ends every session on both sites; <code>client_secret</code>, <code>force_login</code> and <code>provider_name</code> end none. If the provider is away, Grant starts anyway and keeps trying it.</p>
+    <p>OIDC creates no accounts: the person must exist in Grant and be active. Their first sign-in links them to the provider's issuer and subject, and later ones find them by that link, so check that both sites show the same account. Changing an email or password in My account still needs the person's directory password, so keep the set-password emails. To link someone again, check the provider's username first, then:</p>
+    <div class="cmd"><pre><code>docker exec grant grant credentials unlink-oidc alice</code></pre></div>
+    <p>It removes the link and ends their OIDC sessions.</p>
+  </div>
+
+  <div class="sub" id="production">
+    <h3>Before production</h3>
+    <ol class="steps">
+      <li>Management is reachable only by its intended users, My account has the right public URL, and visitor addresses reach Grant's limits. TLS is on wherever traffic leaves a trusted network.</li>
+      <li><strong>System → Directory sync</strong> shows a successful run, and <strong>System → Password rules</strong> applied rules.</li>
+      <li>A test person's password works, and after disabling them and a successful sync, the application refuses them (<a href="#connect">Connect the application</a>).</li>
+      <li>You have <a href="#backups">rehearsed a restore</a> of the database, the key and the directory.</li>
+      <li>You have sent each kind of account email to a test mailbox of your own: the demo's capture proves nothing about real delivery.</li>
+      <li>You can sign in at <code>/login/break-glass</code> from the private network.</li>
+      <li>You are <a href="#alerts">alerted</a> when the sync fails.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ================================================================================================ USAGE -->
+<section class="chapter" id="usage">
+  <h2>Using Grant</h2>
+
+  <div class="sub" id="direct">
+    <h3>Requests and direct adds</h3>
+    <p>People ask for access in My account, for themselves and only for roles a service offers, or in management, for any requestable group or role and on someone else's behalf too. Whoever may decide sees the request under <strong>Approvals</strong> and approves or rejects it; it needs <code>approvals_required</code> different approvers, and the person who asked can withdraw it.</p>
+    <p>Where <code>direct_add</code> is on, as it is by default, owners also add people without a request, under the group's or role's <strong>Members</strong>. With it off, every membership or assignment needs an approved request. Removing someone under <strong>Members</strong> takes away that path only: check their <strong>Effective access</strong> for others. The directory follows at the next successful sync.</p>
+  </div>
+
+  <div class="sub" id="onboarding">
+    <h3>Delegating onboarding</h3>
+    <p>Alice wants Dave to help people onto Chat without owning the <code>chat</code> domain. As Alice in management:</p>
+    <ol class="steps">
+      <li>Under <strong>Roles → Create role</strong>, make <code>r_chat_onboarder</code>, <code>Chat onboarder</code>, in domain <code>chat</code>. It needs no groups: it carries rights.</li>
+      <li>On the <code>chat</code> domain, under <strong>Delegations</strong>, choose <strong>Add delegation</strong>. Select <code>r_chat_onboarder</code>, tick <strong>Add and remove members</strong> and <strong>Approve and reject requests</strong>, choose <strong>Only these groups and roles</strong> with <code>r_chat_user</code>, and choose <strong>Delegate</strong>.</li>
+      <li>On <code>r_chat_onboarder</code>, add <code>dave</code> under <strong>Members</strong>.</li>
+    </ol>
+    <p>Dave now assigns and removes <code>r_chat_user</code> and decides requests for it, but can't edit the catalog, or approve anything for himself. The same through the API, from a checkout, with <code>api</code> and <code>auth</code> as in <a href="#example">Give Dave access to Chat</a>:</p>
+    <div class="cmd"><pre><code>curl --fail-with-body -sS -H "$auth" -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: chat-onboarder' \
+  --data-binary @examples/data/chat-onboarder-role.json "$api/roles"
+curl --fail-with-body -sS -H "$auth" -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: chat-delegation' \
+  --data-binary @examples/data/chat-delegation.json "$api/delegations"
+curl --fail-with-body -sS -X PUT -H "$auth" "$api/roles/r_chat_onboarder/assignments/dave"</code></pre></div>
+  </div>
+
+  <div class="sub" id="offboarding">
+    <h3>Offboarding someone</h3>
+    <p>When Dave leaves, one action in Grant ends his access wherever Grant reaches. The steps after it close what Grant can't.</p>
+    <ol class="steps">
+      <li>On Dave's page, choose <strong>Disable…</strong>, or <strong>Retire…</strong> if he won't be back. Grant shows who loses what before you confirm. His Grant sessions and API tokens stop at once, and the ownerships and delegations he had give him nothing more.</li>
+      <li>Wait until <strong>System → Directory sync</strong> shows a <strong>succeeded</strong> run that started after the change. Until then he keeps his directory access. If the run is <strong>degraded</strong>, it may have skipped his removal: see <a href="#degraded">Degraded sync</a>.</li>
+      <li>In <strong>System → Directory explorer</strong>, check that his groups no longer list him. With <code>nsAccountLock</code> configured his password stops working too; without it, as with OpenLDAP, it still works, and only applications that require a Grant group keep him out (<a href="#connect">Connect the application</a>).</li>
+      <li>End the sessions applications already gave him, in each application. Grant can't reach them.</li>
+      <li>Change the service-account passwords he was shown, and replace the API tokens he issued for service accounts. History lists both, as <strong>Showed the password of …</strong> and as each token issued.</li>
+      <li>Give the domains he owned a new owner. Until you do, the owners above them run them.</li>
+    </ol>
+  </div>
+
+  <div class="sub" id="helping">
+    <h3>Helping people sign in</h3>
+    <p>In My account people set their first password, change their password, email and name, reset a forgotten password and ask for access. Grant emails someone only when a person asks it to. Creating a person in management sends a welcome email with a set-password link unless the creator unticks <strong>Send a welcome email</strong>; the API sends one only with <code>send_password_link</code>. So people added by a script get nothing until you press <strong>Send welcome email</strong>. After a password change or reset, the confirmed address gets a notice without a link.</p>
+    <p>On a person's page in management:</p>
+    <ul class="plain">
+      <li><strong>Send welcome email</strong>, for someone without a password yet, emails a link to choose one.</li>
+      <li><strong>Send password reset link</strong>, once they have one, emails a link to choose a new one. Like the welcome link, it confirms the address, so it works where <strong>Forgot password</strong> can't: that sends only to confirmed addresses.</li>
+      <li><strong>Send verification email</strong> asks them to confirm their current address, for example after you corrected it.</li>
+      <li><strong>Make a reset link</strong> shows you a link to hand over yourself, in person or over a channel you trust that isn't their email. It works once, for 30 minutes, replaces any earlier unused set-password link, works when <a href="#reset-off">email password reset</a> is off for them, and doesn't confirm their address. Grant keeps only its hash; if you lose it, make another. Their confirmed address gets an email, without the link, saying who made one.</li>
+    </ul>
+    <p>A confirmed address belongs to one person: a link that would confirm it for someone else is refused, and so is an email change to it. An address only typed in doesn't count, so nobody can block its owner by entering it first. Nobody but the person chooses their password, and changing it or their email asks for the current directory password, even with OIDC.</p>
+    <p>Grant retries an email that failed for a passing reason after 2, 4, 8 and 16 minutes, and stops sooner if its link expires; one the relay refuses isn't retried. Failures aren't logged: <code>grant_account_mail_failed</code> counts them, and the database says why. Set <code>TZ</code> on the container, such as <code>TZ=Europe/Copenhagen</code>, for the times in mail. Link lifetimes and sending limits are in <a href="#ref-limits">Limits and timings</a>.</p>
+    <div class="cmd"><pre><code>SELECT state, error_category, count(*) FROM account_mail_outbox GROUP BY 1, 2;</code></pre></div>
+  </div>
+
+  <div class="sub" id="reset-off">
+    <h3>Turning off email password reset for a group</h3>
+    <p>Whoever controls a person's mailbox can choose their directory password, and that password opens everything that checks the directory. For privileged people that is too much. On a group's <strong>Edit</strong> page, a root owner unticks <strong>Members may reset a forgotten password through their mailbox</strong> (<code>"self_service_password_reset": false</code> in the API). It applies to everyone who has the group in the directory: direct members, members of groups that include it, and holders of roles that give it. A disabled or retired group turns nothing off. For those people:</p>
+    <ul class="plain">
+      <li><strong>Forgot password</strong> shows the same page as for anyone, but their confirmed address gets, instead of a link, an email naming the groups that turned it off and how they are in them, at most once a day.</li>
+      <li>My account shows the same reasons, so they know before they need it, and so does their page in management, which then offers no emailed link: <strong>Send password reset link</strong>, <strong>Send welcome email</strong> and <code>POST /users/{username}/password-resets</code> are refused, naming the groups.</li>
+      <li>Links already in their mailbox stop working, and a reset they started can't be finished.</li>
+    </ul>
+    <p>The way back is a reset link an administrator makes (<a href="#helping">Make a reset link</a>). Only root owners change the setting, because turning it back on lets a mailbox set the password of every member.</p>
+  </div>
+
+  <div class="sub" id="rules">
+    <h3>Password rules</h3>
+    <p>Root owners set the rules for people's passwords under <strong>System → Password rules</strong>: minimum length, expiry, history, and whether a special character is required. Grant applies them to 389 DS within ten seconds; the page shows when they are applied.</p>
+    <ul class="plain">
+      <li>Every password also needs an uppercase and a lowercase letter and a number, and can't be a common password. The special-character rule is on until you turn it off; NIST SP 800-63B advises against such rules, since length and the common-password check protect more.</li>
+      <li>Length and history apply the next time someone sets a password; existing passwords keep working. Grant checks length and the character rules; 389 DS enforces history and expiry. Test expiry on a copy of your directory, and warn people before turning it on.</li>
+    </ul>
+  </div>
+
+  <div class="sub" id="service-passwords">
+    <h3>Service-account passwords</h3>
+    <p>Grant makes a service account's directory password itself and writes it at the next successful sync. The owners of the account's domain, and holders of a delegation to manage service passwords, then find on its page:</p>
+    <ul class="plain">
+      <li><strong>Show password</strong>, which reveals it; every reveal is recorded.</li>
+      <li><strong>Change password…</strong>, which makes a new one. The next sync writes it, and the old one stops working then: update the application right after.</li>
+    </ul>
+    <p>Grant can't show a password made with an earlier encryption key; it says which key made it (<a href="#credentials">Changing credentials</a>).</p>
+  </div>
+
+  <div class="sub" id="automation">
+    <h3>Automating through the API</h3>
+    <p>Everything in management is also in the <a href="#ref-api">REST API</a>, and <code>documentation/openapi.yaml</code> describes every endpoint. People make their own tokens under <strong>API tokens</strong> on their page; a service account's tokens come from its domain's owners. To set up an installation from a script, make a temporary administrator token inside the container, use it as the bearer token, and revoke it when done:</p>
+    <div class="cmd"><pre><code>docker exec grant grant admin create-token --name first-setup
+docker exec grant grant admin revoke-token</code></pre></div>
+    <p>It lasts 24 hours, and a second is refused while one is valid. <code>examples/seed.sh</code>, with the bodies in <code>examples/data/</code>, sets up the demo this way and is a model for your own.</p>
+  </div>
+</section>
+
+<!-- ================================================================================================ OPERATING -->
+<section class="chapter" id="operating">
+  <h2>Operating</h2>
+  <p>Routine work happens in management; the command line is for recovery. Commands use the container's name, <code>grant</code>; for the demo, use <code>docker compose -f examples/compose.yaml exec grant</code> in place of <code>docker exec grant</code>.</p>
+
+  <div class="sub" id="by-itself">
+    <h3>What runs by itself</h3>
+    <div class="tablebox"><table>
+      <thead><tr><th>What</th><th>When</th><th>Trouble shows in</th></tr></thead>
+      <tbody>
+        <tr><td>The sync</td><td>At startup, then <code>ldap.sync.interval</code> after each run; with several instances, one at a time</td><td><strong>System → Directory sync</strong>, <code>grant_ldap_sync_status</code></td></tr>
+        <tr><td>Account email</td><td>Queued, and retried after 2, 4, 8 and 16 minutes</td><td><code>grant_account_mail_waiting</code>, <code>grant_account_mail_failed</code></td></tr>
+        <tr><td>Password rules</td><td>Applied to 389 DS within ten seconds of a change, and retried</td><td><strong>System → Password rules</strong>, <code>grant_password_rules_applied</code></td></tr>
+        <tr><td>TLS certificates</td><td>Reloaded when renewed; a broken renewal leaves the previous one in use</td><td>The log</td></tr>
+        <tr><td>The OIDC provider</td><td>Tried every 30 seconds until Grant reaches it</td><td>The log, and the sign-in page</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="sub" id="logs">
+    <h3>Logs</h3>
+    <p>Grant writes plain lines to standard error, <code>docker logs grant</code>, with nothing to configure and no access log: take that from your proxy. Usernames are logged; passwords and tokens never. For who changed what, use the history.</p>
+    <div class="tablebox"><table>
+      <thead><tr><th>Line contains</th><th>Means</th></tr></thead>
+      <tbody>
+        <tr><td><code>LDAP reconciliation failed</code></td><td>A sync run failed; the next one tries again.</td></tr>
+        <tr><td><code>LDAP reconciliation degraded</code>, <code>LDAP reconciliation problems</code></td><td>A run left something out (<a href="#degraded">Degraded sync</a>).</td></tr>
+        <tr><td><code>LDAP reconciliation waiting</code></td><td>Grant waits at its first sync (<a href="#first-sync">If the directory already has entries</a>).</td></tr>
+        <tr><td><code>person password policy projection unavailable</code></td><td>Password rules could not be applied to the directory.</td></tr>
+        <tr><td><code>LDAP sign-in for ... failed</code></td><td>Grant could not check a password against the directory.</td></tr>
+        <tr><td><code>did not load, so the previous one is still served</code></td><td>A renewed TLS certificate is broken.</td></tr>
+        <tr><td><code>rate limit reached</code></td><td>My account is limiting a visitor address.</td></tr>
+        <tr><td><code>refused a request with 403</code></td><td>A request broke My account's <a href="#proxy">proxy rules</a>; the line says which.</td></tr>
+        <tr><td><code>can't reach the OIDC provider</code></td><td>Sign-in through it fails until Grant logs <code>reached the OIDC provider</code>.</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="sub" id="failures">
+    <h3>When something fails</h3>
+    <div class="tablebox"><table>
+      <thead><tr><th>What is down</th><th>What happens</th><th>What to do</th></tr></thead>
+      <tbody>
+        <tr><td>PostgreSQL</td><td>At startup, Grant exits. While it runs, readiness answers <code>503</code> and the sites and API fail until the database is back.</td><td>Fix PostgreSQL; <code>--restart unless-stopped</code> keeps trying.</td></tr>
+        <tr><td>The directory</td><td>Grant keeps running. Sync runs fail and retry; directory sign-in and My account password changes fail. Changes made meanwhile are published when it is back.</td><td>Fix the directory. <a href="#break-glass"><code>administrator</code></a> still signs in.</td></tr>
+        <tr><td>SMTP relay</td><td>Email waits, is retried after 2, 4, 8 and 16 minutes, then given up.</td><td>Fix the relay, then send a fresh link from <a href="#helping">the person's page</a>.</td></tr>
+        <tr><td>OIDC provider</td><td>New sign-ins through it fail; existing sessions and <code>administrator</code> keep working. Grant starts anyway.</td><td>Fix the provider; nothing needs restarting.</td></tr>
+        <tr><td>A TLS certificate</td><td>A broken renewal is logged and the previous certificate stays. At startup, a bad pair stops Grant.</td><td>Fix the files; Grant loads them by itself.</td></tr>
+      </tbody>
+    </table></div>
+    <p>While the sync fails, people you disable keep their directory access: during offboarding, treat a failing sync as urgent.</p>
+  </div>
+
+  <div class="sub" id="degraded">
+    <h3>Degraded sync</h3>
+    <p>A <strong>degraded</strong> run made the changes it could and left others. Grant tries again at every run, so a passing problem clears by itself; one that stays needs you. <strong>System → Directory sync</strong> and the log line <code>LDAP reconciliation problems</code> say what was left.</p>
+    <div class="tablebox"><table>
+      <thead><tr><th>What was left</th><th>What to do</th></tr></thead>
+      <tbody>
+        <tr><td><code>skipped all N planned removals because the limit is 50 per run</code></td><td>Nothing was removed or locked, so offboarding is waiting. Check that Grant's data is right, for example after restoring a database. If the removals are intended, raise <code>ldap.sync.max_removals_per_run</code> above N, <a href="#config-change">recreate the container</a>, wait for one succeeded run, then set it back.</td></tr>
+        <tr><td><code>LDAP has an entry for … that Grant didn't create</code></td><td>Grant deletes it in this run and creates its own in the next. If it keeps coming back, something else writes to Grant's subtrees: stop it.</td></tr>
+        <tr><td>A write the directory refused, such as <code>update user …</code> followed by its error</td><td>Check the rights of Grant's bind account and the directory's own log. Grant retries at every run.</td></tr>
+      </tbody>
+    </table></div>
+    <p><code>docker exec grant grant ldap plan</code> shows what the next run would change, without writing. It applies the limit too, and then shows only how many removals it would skip; to list them, run it with <code>--config</code> pointing at a copy of the configuration with a higher limit.</p>
+  </div>
+
+  <div class="sub" id="break-glass">
+    <h3>Break-glass sign-in</h3>
+    <p>When normal sign-in is broken, sign in to management at <code>/login/break-glass</code> as <code>administrator</code>, with <code>management_ui.admin_password</code>. It needs neither the directory nor the OIDC provider, and <code>administrator</code> is always a root owner: it can, for example, make a reset link for a root owner whose email password reset is off. Keep the password where you can reach it without Grant.</p>
+    <p>From inside the container, <code>docker exec grant grant admin create-token</code> gives the same account a 24-hour API token, and <code>admin revoke-token</code> ends it. The form counts failed attempts per visitor address, so behind a proxy anyone's mistakes can lock it: keep management on a private address.</p>
+  </div>
+
+  <div class="sub" id="config-change">
+    <h3>Changing the configuration</h3>
+    <p>Grant reads <code>grant.yaml</code> and its environment at startup only. After changing either, recreate the container, since a restart doesn't reload the environment:</p>
+    <div class="cmd"><pre><code>docker stop grant
+docker rm grant</code></pre></div>
+    <p>Then run the <a href="#run">start command</a> again; the data stays in PostgreSQL and the directory. For the demo: <code>docker compose -f examples/compose.yaml up -d --no-deps --force-recreate grant</code>. Some changes end sessions (<a href="#oidc">Single sign-on</a>).</p>
+  </div>
+
+  <div class="sub" id="credentials">
+    <h3>Changing credentials</h3>
+    <div class="tablebox"><table>
+      <thead><tr><th>Credential</th><th>How</th></tr></thead>
+      <tbody>
+        <tr><td><code>GRANT_ADMIN_PASSWORD</code></td><td>Change it in <code>grant.env</code> and recreate the container. <code>administrator</code>'s sessions end.</td></tr>
+        <tr><td>Database, SMTP or OIDC secret</td><td>Change it at the database, relay or provider, then in <code>grant.env</code>, and recreate the container.</td></tr>
+        <tr><td>A service account's password</td><td><a href="#service-passwords">Change password…</a> on its page.</td></tr>
+        <tr><td>An API token</td><td>Revoke it and make a new one: on the owner's page, or with <code>admin revoke-token</code> for <code>administrator</code>'s.</td></tr>
+        <tr><td>Grant's directory password</td><td>On the directory host, as its administrator, then update <code>GRANT_LDAP_PASSWORD</code> and recreate the container. Sync and directory sign-in fail in between, so do both together.</td></tr>
+      </tbody>
+    </table></div>
+    <div class="cmd"><pre><code>ldappasswd -H 'ldapi://%2Frun%2Fslapd-localhost.socket' -x \
+  -D 'cn=Directory Manager' -W -S uid=grant,ou=system,dc=example,dc=org</code></pre></div>
+    <p><strong>The encryption key.</strong> Grant can't re-encrypt stored passwords, so a new key means new service-account passwords:</p>
+    <ol class="steps">
+      <li>Set a new key from <code>openssl rand -base64 32</code> and recreate the container; keep the old key until you are done. Existing passwords keep working in the directory, but <strong>Show password</strong> refuses them.</li>
+      <li>On each service account's page, choose <strong>Change password…</strong>. After the next sync the directory has the new password.</li>
+      <li><strong>Show password</strong>, and update that account's application.</li>
+    </ol>
+    <p>Until an account's password is changed, Grant can't write it back: if its entry is lost, the sync recreates it without a password and the run is degraded.</p>
+  </div>
+
+  <div class="sub" id="backups">
+    <h3>Backups and restoration</h3>
+    <p>Back up PostgreSQL, the configuration, and <code>service_account_encryption_key</code>, keeping the key apart from the database. Back up 389 DS as well, to keep people's passwords.</p>
+    <div class="tablebox"><table>
+      <thead><tr><th>Lost</th><th>Recovery</th></tr></thead>
+      <tbody>
+        <tr><td>389 DS's data</td><td>Recreate the instance and <a href="#prepare">prepare it</a> again. Grant rebuilds users, numbers, groups, memberships and stored service-account passwords; people choose new passwords.</td></tr>
+        <tr><td>Grant's database</td><td>Restore it from a backup; there is no other way back. Without one, Grant starts from nothing, <a href="#first-sync">waits</a> at the entries it finds, and people choose new passwords.</td></tr>
+        <tr><td>The encryption key</td><td>Stored service-account passwords can't be read: <a href="#credentials">change them</a> and update their applications.</td></tr>
+      </tbody>
+    </table></div>
+    <p>The sync makes the directory match the database, so restoring an older database removes whatever was added since. To hold that back while you look, set <code>ldap.sync.max_removals_per_run: 0</code> before starting Grant on it (<a href="#degraded">Degraded sync</a>).</p>
+    <p>Rehearse restoring the database and the key on an isolated installation, and reveal a stored service-account password there. Rehearse the directory apart, with a person's sign-in. Keep a restored mail queue away from a real relay until you mean to send it.</p>
+  </div>
+
+  <div class="sub" id="upgrades">
+    <h3>Upgrades</h3>
+    <p>Back up PostgreSQL and read the changelog for what the new version asks of you. If it asks for the preparation script, run that release's copy first, with <code>--dry-run</code> and then <code>--apply</code>. Then pull the new image and <a href="#config-change">recreate the container</a> with it:</p>
+    <div class="cmd"><pre><code>docker pull ghcr.io/kabsdk/grant:vX.Y.Z</code></pre></div>
+    <p>Grant upgrades its tables at startup, and refuses, unchanged, a database from a newer release. Rolling back needs the previous image and the database backup from before the upgrade.</p>
+  </div>
+
+  <div class="sub" id="instances">
+    <h3>Several instances</h3>
+    <p>Sessions, sign-in and reset limits, the mail queue and the sync lock are in PostgreSQL, so several instances can share one database behind a load balancer without sticky sessions. Grant's own tests run one process; test your setup.</p>
+    <ul class="plain">
+      <li>Give every instance the same <code>grant.yaml</code> and <code>grant.env</code>, or each start ends everyone's sessions.</li>
+      <li>One instance syncs at a time; the others skip that round.</li>
+      <li>Each has its own database pools, and My account's <code>concurrency</code>, <code>max_connections</code> and per-visitor request limit apply per instance.</li>
+      <li>To upgrade, stop all, start one to upgrade the tables, then start the rest.</li>
+    </ul>
+  </div>
+
+  <div class="sub" id="my-account-off">
+    <h3>Turning My account off</h3>
+    <p>Removing <code>selfservice_ui</code> and recreating the container cancels open links and sessions and drops unsent mail. Addresses, passwords and history stay. Reset links need My account, so management then offers none.</p>
+  </div>
+
+  <div class="sub" id="troubleshooting">
+    <h3>Troubleshooting</h3>
+    <div class="tablebox"><table>
+      <thead><tr><th>Symptom</th><th>First checks</th></tr></thead>
+      <tbody>
+        <tr><td>The container stops at startup</td><td><code>docker logs grant</code>: a configuration line, a missing variable, PostgreSQL's version, reach or rights, or files UID <code>65532</code> can't read.</td></tr>
+        <tr><td>The sync fails</td><td><strong>System → Directory sync</strong>; then the directory's TLS trust, Grant's bind credentials, the subtrees and access rules; <code>grant ldap plan</code>.</td></tr>
+        <tr><td><strong>Sync has not started</strong></td><td>Grant found entries at its first sync: check that it has the right database and directory (<a href="#first-sync">If the directory already has entries</a>).</td></tr>
+        <tr><td>Removals don't happen</td><td>A degraded run over <a href="#degraded">the removal limit</a>, or no successful sync since.</td></tr>
+        <tr><td>Password rules stay <strong>not applied</strong></td><td>The local-policy setup and Grant's account's rights. Never bind as Directory Manager to get past it.</td></tr>
+        <tr><td>My account answers <code>403 Unavailable.</code></td><td>The log names the <a href="#proxy">proxy rule</a> the request broke.</td></tr>
+        <tr><td>Sign-in says single sign-on isn't available</td><td>Grant hasn't reached the provider since it started; the log says why.</td></tr>
+        <tr><td>The provider accepts the person but Grant refuses them</td><td>An active Grant person with that username, the ID token's username claim, the same issuer on both sites, and a fresh <code>auth_time</code> with <code>force_login</code>.</td></tr>
+        <tr><td>No welcome email</td><td>Whether one was sent (<a href="#helping">Helping people sign in</a>); then SMTP TLS and login, failed mail, sending limits, the link's lifetime and the sender address.</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</section>
+
+<!-- ================================================================================================ REFERENCE -->
+<section class="chapter" id="reference">
+  <h2>Reference</h2>
+
+  <div class="sub" id="ref-config">
+    <h3>Configuration</h3>
+    <p>Grant reads <code>/etc/grant/grant.yaml</code>; to use another file, name it before the command: <code>grant --config /etc/grant/other.yaml serve</code>. The top level holds what both sites share, <code>management_ui</code> the private site and <code>selfservice_ui</code> My account, which is off when the section is missing. Grant refuses to start when the file has a mistake: an unknown setting, a value of the wrong kind, or a missing required one. The message names the setting, and its line for an unknown setting or a value of the wrong kind.</p>
+    <p><strong>Values from the environment.</strong> Any value can be <code>${NAME}</code>, replaced by that variable; if it isn't set, Grant refuses to start and names it. <code>${NAME:-fallback}</code> uses the fallback when it is unset or empty. A literal <code>$</code> is written <code>$$</code>, and any other <code>$</code> is a mistake. Variables are replaced after the YAML is read, so a value from the environment is always plain text, whatever it contains. Variables show in <code>docker inspect</code>; where that matters, write the value into the file and protect the file.</p>
+    <div class="tablebox"><table class="ref">
+      <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>database.url</td><td>required</td><td>PostgreSQL 18 or later, for an existing database and login. Grant creates and upgrades its tables, not the database.</td></tr>
+        <tr><td>database.management_connections</td><td><code>8</code></td><td>Pool for management and the sync (4–64).</td></tr>
+        <tr><td>database.selfservice_connections</td><td><code>2</code></td><td>My account's own pool (1–8); its statements stop after 3 seconds. Mail and recovery use one more connection each.</td></tr>
+        <tr><td>service_account_encryption_key</td><td>unset</td><td>32 random bytes in base64 (<code>openssl rand -base64 32</code>), encrypting the service-account passwords Grant keeps. Without it Grant can't make, show or write them.</td></tr>
+        <tr><td>posix_ids.min, posix_ids.max</td><td><code>10000</code>, <code>59999</code></td><td>The range for automatically given UIDs and GIDs.</td></tr>
+      </tbody>
+    </table></div>
+    <p><strong><code>ldap</code></strong>, required. Grant uses one account for syncing, searches and password writes, and checks a person's password by binding as them.</p>
+    <div class="tablebox"><table class="ref">
+      <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>url</td><td>required</td><td><code>ldaps://</code> or <code>ldap://</code>.</td></tr>
+        <tr><td>start_tls</td><td><code>true</code> for <code>ldap://</code></td><td>Switch to TLS before sending anything. <code>false</code> sends passwords in clear text.</td></tr>
+        <tr><td>ca_file</td><td>system trust</td><td>Extra PEM CA certificates for the directory.</td></tr>
+        <tr><td>bind_dn, bind_password</td><td>required</td><td>Grant's directory account; never <code>cn=Directory Manager</code>.</td></tr>
+        <tr><td>users_base_dn</td><td>required</td><td>Subtree for people.</td></tr>
+        <tr><td>service_accounts_base_dn</td><td><code>users_base_dn</code></td><td>Subtree for service accounts; apart from people's when My account is on.</td></tr>
+        <tr><td>groups_base_dn</td><td>required</td><td>Subtree for groups.</td></tr>
+        <tr><td>username_attribute, user_filter</td><td><code>uid</code>, <code>(objectClass=person)</code></td><td>How users are named and found.</td></tr>
+        <tr><td>user_object_classes</td><td><code>top</code>, <code>inetOrgPerson</code>, <code>posixAccount</code>, <code>shadowAccount</code></td><td>Classes on user entries.</td></tr>
+        <tr><td>group_name_attribute, group_member_attribute, group_filter</td><td><code>cn</code>, <code>member</code>, <code>(objectClass=groupOfNames)</code></td><td>How groups are named, list members and are found.</td></tr>
+        <tr><td>group_object_classes</td><td><code>top</code>, <code>groupOfNames</code>, <code>posixGroup</code></td><td>Classes on group entries.</td></tr>
+        <tr><td>account_lock_attribute</td><td>unset</td><td><code>nsAccountLock</code> for 389 DS: disabled accounts are locked against password binds. Leave out for OpenLDAP.</td></tr>
+        <tr><td>allow_empty_groups</td><td><code>false</code></td><td>Keep groups without members, where the directory allows it (389 DS does, OpenLDAP doesn't).</td></tr>
+        <tr><td>page_size, operation_timeout</td><td><code>500</code>, <code>30s</code></td><td>Search page size (1–5000), and the limit for one operation.</td></tr>
+        <tr><td>password_policy_dn</td><td>389 DS's name for the people subtree's policy</td><td>Where the password rules go; only with My account.</td></tr>
+        <tr><td>sync.interval</td><td><code>5m</code></td><td>Pause after each run (at least <code>10s</code>).</td></tr>
+        <tr><td>sync.run_timeout</td><td><code>5m</code></td><td>Limit for one run (at least <code>10s</code>).</td></tr>
+        <tr><td>sync.max_removals_per_run</td><td><code>50</code></td><td>Removals and new locks one run may make; over it, it makes none (<a href="#ref-ldap">The removal limit</a>).</td></tr>
+      </tbody>
+    </table></div>
+    <p><strong><code>management_ui</code></strong> and <strong><code>selfservice_ui</code></strong>:</p>
+    <div class="tablebox"><table class="ref">
+      <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>public_url</td><td>required</td><td>The address people use, with no path, such as <code>https://grant.example.org</code>. Mail links use My account's. With <code>https://</code>, cookies are <code>Secure</code>.</td></tr>
+        <tr><td>listen.address, listen.port</td><td><code>127.0.0.1</code>; <code>8080</code> and <code>8081</code></td><td>Where the site listens; <code>0.0.0.0</code> for all addresses.</td></tr>
+        <tr><td>tls.cert_file, tls.key_file</td><td>unset</td><td>PEM certificate chain and key: the site serves HTTPS itself and reloads renewed files.</td></tr>
+        <tr><td>sign_in</td><td>management: only <code>administrator</code>; My account: required</td><td>How people sign in (below).</td></tr>
+        <tr><td>management_ui.admin_password</td><td>required</td><td><code>administrator</code>'s password; never stored in the database.</td></tr>
+        <tr><td>management_ui.admin_password_min_length, admin_password_blocklist</td><td><code>8</code>, <code>true</code></td><td>Its minimum length, and refusing common passwords. Grant won't start with a weaker one.</td></tr>
+        <tr><td>selfservice_ui.trusted_proxies</td><td>unset</td><td>The <a href="#proxy">reverse proxy</a> and any CDN before it, as CIDR prefixes. Required with an <code>https://</code> public URL and no <code>tls</code>.</td></tr>
+        <tr><td>selfservice_ui.concurrency</td><td><code>4</code></td><td>Requests handled at once (1–32). A request takes a slot only once its whole body has arrived, and each visitor (an IPv4 address or IPv6 /48) may start about 10 requests a second, in bursts of 60, before getting <code>429</code>.</td></tr>
+        <tr><td>selfservice_ui.max_connections</td><td><code>16</code></td><td>Open connections accepted (1–256, at least <code>concurrency</code>).</td></tr>
+        <tr><td>selfservice_ui.mail.from, mail.smtp</td><td>required</td><td>Sender address, and the relay's <code>host:port</code>. Only plain ASCII addresses are supported.</td></tr>
+        <tr><td>selfservice_ui.mail.tls</td><td>required</td><td><code>none</code>, <code>implicit</code> (TLS from the start) or <code>starttls</code>. The TLS modes verify the certificate and never fall back.</td></tr>
+        <tr><td>selfservice_ui.mail.username, mail.password</td><td>unset</td><td>Relay login, both or neither; refused with <code>tls: none</code>, except to <code>localhost</code>.</td></tr>
+      </tbody>
+    </table></div>
+    <p><strong><code>sign_in</code></strong>, for each site. Both sites share their people: someone linked at one is the same person at the other, so give both the same provider.</p>
+    <div class="tablebox"><table class="ref">
+      <thead><tr><th>Setting</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>method</td><td><code>ldap</code>: the directory username and password. <code>oidc</code>: single sign-on through the provider below.</td></tr>
+        <tr><td>oidc.issuer</td><td>The provider's issuer URL.</td></tr>
+        <tr><td>oidc.client_id, oidc.client_secret</td><td>This site's client; its redirect URL is <code>public_url</code> + <code>/login/oidc/callback</code>.</td></tr>
+        <tr><td>oidc.username_claim</td><td>The claim holding the Grant username, by default <code>preferred_username</code>; used only to link someone at their first sign-in.</td></tr>
+        <tr><td>oidc.provider_name</td><td>Text on the sign-in button, by default <code>single sign-on</code>.</td></tr>
+        <tr><td>oidc.force_login</td><td><code>true</code> makes the provider ask for the password at every sign-in, and Grant checks that it did.</td></tr>
+      </tbody>
+    </table></div>
+    <p><strong>Without TLS</strong>: a site without <code>tls</code> uses an <code>http://</code> public URL, or an <code>https://</code> one behind a proxy; plain LDAP needs <code>start_tls: false</code>; SMTP takes <code>tls: none</code>; PostgreSQL's is <code>sslmode</code> in <code>database.url</code>.</p>
+  </div>
+
+  <div class="sub" id="ref-ldap">
+    <h3>LDAP entries and numbers</h3>
+    <p>Grant's tests run against OpenLDAP 2.6 and 389 Directory Server. It is the only writer of user entries below the people and service-account bases and group entries below the groups base, and deletes any other user or group entry it finds there; entries that match neither <code>user_filter</code> nor <code>group_filter</code>, such as the password policy, are left alone.</p>
+    <div class="tablebox"><table>
+      <thead><tr><th>Entry</th><th>Where</th><th>Attributes</th></tr></thead>
+      <tbody>
+        <tr><td>Person</td><td><code>users_base_dn</code></td><td><code>uid</code>, <code>cn</code> (the display name), <code>sn</code> (the surname, or the username without one), <code>mail</code>, UID, primary GID, home directory, shell</td></tr>
+        <tr><td>Service account</td><td><code>service_accounts_base_dn</code></td><td>The same, without <code>mail</code></td></tr>
+        <tr><td>Group</td><td><code>groups_base_dn</code></td><td><code>cn</code>, GID, description, and every effective member; never a nested group</td></tr>
+        <tr><td>Sign-in timing entry</td><td><code>uid=grant-sign-in-timing</code> in <code>users_base_dn</code></td><td><code>uid</code>, <code>cn</code>, <code>sn</code>, description, a random password</td></tr>
+      </tbody>
+    </table></div>
+    <p>Every user's primary GID is that of <code>g_iam_user</code>, which every active user is also a member of. Roles, domains, services and approval rules stay in Grant, and <code>administrator</code> has no entry.</p>
+    <p><strong>Names.</strong> A display name is required and a surname optional, each one line of at most 256 and 255 characters, saved in Unicode NFC. Grant refuses characters that don't show as themselves, such as direction controls, zero-width and other format characters, private-use and unassigned code points, so that one person's name can't be made to look like another's in an application or an ID token.</p>
+    <p><strong>The sign-in timing entry.</strong> A bind to an entry that doesn't exist fails at once in 389 DS, without checking a password, so response times would show which usernames exist. Grant checks the password of an unknown username against this entry instead. The sync creates it with 32 random bytes as its password, stored nowhere and replaced after every start. It is a plain <code>inetOrgPerson</code>: no POSIX account, no group, no mail, so applications that require a Grant group never see it. No Grant user can be called <code>grant-sign-in-timing</code>.</p>
+    <p><strong>UIDs and GIDs</strong> are given from 10000 to 59999 by default, stay with their user or group and are never reused, retired ones included; the built-in primary group has GID 2000. A root owner may choose the number when creating a user or group through the API, to bring an existing one over; automatic numbers continue above it. Rebuilding the directory from an intact database keeps every number.</p>
+    <div class="tablebox"><table>
+      <thead><tr><th>State</th><th>In the directory, after the next successful sync</th></tr></thead>
+      <tbody>
+        <tr><td>Active</td><td>Entry with its effective memberships, <code>g_iam_user</code> included; any account lock removed.</td></tr>
+        <tr><td>Disabled</td><td>Entry, primary GID and password stay; memberships removed; account lock set if configured.</td></tr>
+        <tr><td>Retired</td><td>Entry deleted.</td></tr>
+      </tbody>
+    </table></div>
+    <p>Without an account-lock attribute, as with OpenLDAP, a disabled person's password still binds: applications must require <code>g_iam_user</code> or their own group, checking real membership, since a disabled entry keeps its primary GID. The interval is a pause after a run, not a promise: failed runs, the removal limit, replication and application caches can delay revocation.</p>
+    <p><strong>The removal limit.</strong> A run that would make more than <code>max_removals_per_run</code> removals makes none of them, and no new account locks, and is degraded. Removed memberships, deleted users and new locks count one each, and a deleted group counts its members, at least one. Other changes go ahead. The limit doesn't apply to the deletion a root owner agrees to at the first sync.</p>
+    <p><strong>What an application's reader may read.</strong> Members of <code>g_ldap_reader</code> read these attributes on every entry below the suffix, and nothing else; no password, and none of the earlier password hashes 389 DS keeps for the rules:</p>
+    <div class="tablebox"><table>
+      <thead><tr><th>For</th><th>Attributes</th></tr></thead>
+      <tbody>
+        <tr><td>People and service accounts</td><td><code>uid</code>, <code>cn</code>, <code>sn</code>, <code>givenName</code>, <code>displayName</code>, <code>mail</code>, <code>uidNumber</code>, <code>gidNumber</code>, <code>homeDirectory</code>, <code>loginShell</code>, <code>gecos</code>, <code>memberOf</code>, <code>nsAccountLock</code></td></tr>
+        <tr><td>Groups</td><td><code>cn</code>, <code>description</code>, <code>gidNumber</code>, <code>member</code></td></tr>
+        <tr><td>Any entry</td><td><code>objectClass</code>, <code>ou</code>, <code>dc</code>, <code>o</code>, <code>entryUUID</code>, <code>nsUniqueId</code>, <code>entryDN</code>, <code>createTimestamp</code>, <code>modifyTimestamp</code></td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="sub" id="ref-actions">
+    <h3>Delegation actions</h3>
+    <div class="tablebox"><table>
+      <thead><tr><th>Action</th><th>Lets its holders</th></tr></thead>
+      <tbody>
+        <tr><td><code>manage_users</code></td><td>Create and edit people and service accounts, except people who administer something. Given only in the root domain.</td></tr>
+        <tr><td><code>manage_service_passwords</code></td><td>Show and change service-account passwords.</td></tr>
+        <tr><td><code>manage_members</code></td><td>Add and remove group members and role holders, except for roles that carry a delegation.</td></tr>
+        <tr><td><code>approve_requests</code></td><td>Approve, reject and cancel requests, except for roles that carry a delegation.</td></tr>
+        <tr><td><code>manage_catalog</code></td><td>Manage groups, roles and services.</td></tr>
+        <tr><td><code>manage_domains</code></td><td>Create and retire subdomains.</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="sub" id="ref-limits">
+    <h3>Limits and timings</h3>
+    <div class="tablebox"><table>
+      <thead><tr><th>What</th><th>Limit</th></tr></thead>
+      <tbody>
+        <tr><td>Management sign-in</td><td>5 attempts per username in 15 minutes, then a minute's lock per attempt; cleared by signing in</td></tr>
+        <tr><td>My account sign-in</td><td>4 free wrong passwords per username, then a lock of 1 minute doubling to an hour; forgotten a day after the last</td></tr>
+        <tr><td>Sessions</td><td>30 minutes without use, 8 hours at most</td></tr>
+        <tr><td>Root owners' API tokens</td><td>One at a time, at most 24 hours</td></tr>
+        <tr><td>Set-password links (welcome, <strong>Send password reset link</strong>) and confirmation links</td><td>24 hours, once</td></tr>
+        <tr><td>Forgot password links, and reset links an administrator makes</td><td>30 minutes, once; one live Forgot password link per person</td></tr>
+        <tr><td>Forgot password requests</td><td>5 per visitor address in 15 minutes, then <code>429</code>; 1,000 in total in 15 minutes beyond each visitor's first three</td></tr>
+        <tr><td>“Reset is off” notice</td><td>Once in 24 hours</td></tr>
+        <tr><td>Confirmation, email-change and set-password emails</td><td>1 a minute and 5 an hour per person</td></tr>
+        <tr><td>My account requests</td><td>30 made or withdrawn per person per hour; about 10 per second per visitor, in bursts of 60</td></tr>
+        <tr><td>Mail retries</td><td>After 2, 4, 8 and 16 minutes, then given up</td></tr>
+        <tr><td>Sync</td><td>Every 5 minutes after a run ends; at most 50 removals per run</td></tr>
+        <tr><td>Password rules</td><td>Applied within 10 seconds</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="sub" id="ref-api">
+    <h3>REST API</h3>
+    <p>The API is at <code>/api/v1</code> on the management site and applies the same rules; <code>documentation/openapi.yaml</code> has every endpoint and field. My account has no API. <code>/api/v1/health</code>, <code>/api/v1/ready</code> and <code>/api/v1/metrics</code> are public; everything else needs <code>Authorization: Bearer grant_…</code>, and answers <code>401</code> without it and <code>403</code> without enough authority.</p>
+    <p><strong>Names.</strong> Paths and bodies use usernames, group names (<code>g_…</code>), role names (<code>r_…</code>) and domain paths such as <code>chat/bots</code>, the root being the empty path; delegations and requests use IDs. Some things are named differently than on the website: an include is <code>granted-groups</code>, owning a domain <code>owned-domains</code> on the user, a request <code>access-requests</code>, and history <code>audit-events</code>.</p>
+    <p><strong>Creating.</strong> A <code>POST</code> to a collection, with a <code>type</code> (<code>user</code>, <code>group</code>, <code>role</code>, <code>domain</code>, <code>service</code>, <code>delegation</code> or <code>access_request</code>) and no unknown fields. Every create needs an <code>Idempotency-Key</code> of 1–255 letters, digits and <code>.</code> <code>_</code> <code>:</code> <code>/</code> <code>-</code>: the same key and body again within 24 hours, or for an access request at any time, returns the first answer, and the same key with another body is refused. A username starts with a lowercase letter and has at most 31 lowercase letters, digits and underscores; sign-in ignores its case. A person needs an email and no domain; a service account takes a domain, the root if left out, and no email. Only a root owner may send <code>uid_number</code> or <code>gid_number</code>.</p>
+    <p><strong>Changing.</strong> <code>PATCH</code> with <code>application/merge-patch+json</code> and <code>If-Match</code> set to the <code>ETag</code> you read, such as <code>"group-3"</code>; if it changed since, <code>412</code>. Fields left out stay. <code>GET /impact?user=…</code> (or <code>group=</code>, <code>role=</code>, <code>domain=</code>) shows who would lose what before a disable or retire.</p>
+    <p><strong>Relationships</strong> are a <code>PUT</code> to add and a <code>DELETE</code> to remove, with no body: <code>/groups/{group}/memberships/{username}</code>, <code>/roles/{role}/assignments/{username}</code>, <code>/groups/{group}/granted-groups/{group}</code>, <code>/roles/{role}/granted-groups/{group}</code>, <code>/users/{username}/owned-domains/{path}</code> and <code>/services/{service}/roles/{role}</code>. Where <code>direct_add</code> is off, a direct add answers <code>409</code>.</p>
+    <p><strong>Requests</strong>: <code>POST /access-requests</code> with a <code>target</code> and, for someone else, a <code>subject</code>; <code>GET /access-requests?view=approvals</code> lists those waiting for you.</p>
+    <div class="tablebox"><table>
+      <thead><tr><th>Endpoint</th><th>Does</th></tr></thead>
+      <tbody>
+        <tr><td><code>POST /users/{username}/password-resets</code></td><td>Emails a set-password link (<code>202</code>); <code>409</code> naming the groups if email password reset is off</td></tr>
+        <tr><td><code>POST /users/{username}/email-verifications</code></td><td>Emails a link to confirm the current address (<code>202</code>)</td></tr>
+        <tr><td><code>POST /users/{username}/reset-links</code></td><td>Returns a reset link to hand over (<code>201</code>): <code>link</code>, <code>expires_at</code>, and <code>notified</code>, whether their address is told; the answer is the only copy</td></tr>
+        <tr><td><code>GET /users/{username}/service-password</code></td><td>Whether there is a password, and whether the directory has it yet</td></tr>
+        <tr><td><code>POST /users/{username}/service-password/reveal</code></td><td>Returns the password; recorded</td></tr>
+        <tr><td><code>POST /users/{username}/service-password/changes</code></td><td>Makes a new password, which the next sync writes (<code>202</code>)</td></tr>
+      </tbody>
+    </table></div>
+    <p>The three people's-password endpoints need My account (<code>503</code> without it), <code>manage_users</code>, and root ownership for a person who owns a domain or holds a delegation.</p>
+    <p><strong>Lists</strong> other than <code>GET /domains</code> return 50 items by default and at most 200 (<code>page_size</code>); pass <code>next_page_token</code> as <code>page_token</code> for the next page, until it is <code>null</code>. <strong>Errors</strong> are <a href="https://www.rfc-editor.org/rfc/rfc9457">RFC 9457</a> problem details whose <code>type</code> ends in a stable code; don't parse <code>detail</code>.</p>
+    <div class="tablebox"><table>
+      <thead><tr><th>Status</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>400</code></td><td>Malformed JSON, query or page token, or no idempotency key</td></tr>
+        <tr><td><code>401</code>, <code>403</code></td><td>No valid credentials; not enough authority</td></tr>
+        <tr><td><code>404</code></td><td>Absent, or hidden from you</td></tr>
+        <tr><td><code>409</code></td><td>A name, state, cycle, immutability or request-required conflict, or the same idempotency key still in progress</td></tr>
+        <tr><td><code>412</code>, <code>428</code></td><td>Stale <code>If-Match</code>; <code>If-Match</code> missing</td></tr>
+        <tr><td><code>413</code>, <code>415</code></td><td>Body too large; wrong content type</td></tr>
+        <tr><td><code>422</code></td><td>An unknown field, an invalid value, or an idempotency key reused with another body</td></tr>
+        <tr><td><code>503</code></td><td>A feature that needs My account, without it</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="sub" id="ref-cli">
+    <h3>Commands</h3>
+    <p>Inside the container, as <code>docker exec grant grant …</code>. <code>--config FILE</code> goes before the command.</p>
+    <div class="tablebox"><table>
+      <thead><tr><th>Command</th><th>Does</th></tr></thead>
+      <tbody>
+        <tr><td><code>serve</code></td><td>Runs Grant; the container's default.</td></tr>
+        <tr><td><code>admin create-token [--name NAME] [--comment TEXT]</code></td><td>Prints a 24-hour API token for <code>administrator</code>; refused while one is valid.</td></tr>
+        <tr><td><code>admin revoke-token</code></td><td>Ends that token.</td></tr>
+        <tr><td><code>ldap plan</code></td><td>Shows what the next sync would change, without writing.</td></tr>
+        <tr><td><code>credentials unlink-oidc USERNAME</code></td><td>Forgets a person's OIDC link and ends their OIDC sessions.</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="sub" id="ref-metrics">
+    <h3>Metrics</h3>
+    <p><code>GET /api/v1/metrics</code> on management, in the Prometheus text format (<code>metrics_path: /api/v1/metrics</code>).</p>
+    <div class="tablebox"><table>
+      <thead><tr><th>Metric</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>grant_ldap_sync_status{status}</code></td><td><code>1</code> for the current state: <code>idle</code>, <code>running</code>, <code>succeeded</code>, <code>degraded</code>, <code>failed</code> or <code>waiting</code></td></tr>
+        <tr><td><code>grant_ldap_sync_last_success_timestamp_seconds</code></td><td>When the sync last succeeded; <code>0</code> if never</td></tr>
+        <tr><td><code>grant_password_rules_applied</code></td><td><code>1</code> when 389 DS has the current password rules; only with My account</td></tr>
+        <tr><td><code>grant_account_mail_waiting</code></td><td>Account emails waiting to be sent</td></tr>
+        <tr><td><code>grant_account_mail_failed</code></td><td>Account emails given up on in the last seven days</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="sub" id="glossary">
+    <h3>Glossary</h3>
+    <dl class="words">
+      <div><dt>Delegation</dt><dd>Chosen actions in a domain, given to the holders of a role, without ownership.</dd></div>
+      <div><dt>Degraded</dt><dd>A sync run that made the changes it could and left others.</dd></div>
+      <div><dt>Disable, retire</dt><dd>Pause someone or something, keeping their links; or end them, removing the links. <strong>Enable</strong> and <strong>Restore</strong> undo each.</dd></div>
+      <div><dt>Domain</dt><dd>A part of the catalog with owners of its own. Exists only in Grant.</dd></div>
+      <div><dt>Effective groups</dt><dd>Every group someone has by any path: directly, through a role, or through an included group.</dd></div>
+      <div><dt>Management</dt><dd>Grant's private site and API, for owners and administrators.</dd></div>
+      <div><dt>My account</dt><dd>Grant's public site, where people keep their own account and ask for access.</dd></div>
+      <div><dt>Role</dt><dd>A bundle of groups that people are assigned or ask for.</dd></div>
+      <div><dt>Root owner</dt><dd>An owner of the root domain: runs the whole installation.</dd></div>
+      <div><dt>Service</dt><dd>A catalog entry in My account that offers roles.</dd></div>
+      <div><dt>Service account</dt><dd>A user for an application, with a directory password or API tokens, and no sign-in.</dd></div>
+      <div><dt>Sync</dt><dd>A run that makes Grant's subtrees in the directory match its database.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer>
+  <span>Grant is free software under the Apache License 2.0. Every endpoint and field of the REST API is in the repository's <code>documentation/openapi.yaml</code>.</span>
+  <span>Names such as <code>grant.example.org</code> and the addresses on this page are examples.</span>
+</footer>
+
+</main>
+</div>
+
+<script>
+// A copy button on each command block. The text is copied without the button's own label.
+document.querySelectorAll('.cmd').forEach(function (box) {
+  var pre = box.querySelector('pre');
+  if (!pre) return;
+  var b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'copy';
+  b.textContent = 'Copy';
+  b.setAttribute('aria-label', 'Copy this block');
+  b.addEventListener('click', function () {
+    var text = pre.innerText;
+    var done = function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy'; }, 1500); };
+    var select = function () {
+      var r = document.createRange(); r.selectNodeContents(pre);
+      var s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+      b.textContent = 'Selected: press Ctrl+C';
+      setTimeout(function () { b.textContent = 'Copy'; }, 2500);
+    };
+    try { navigator.clipboard.writeText(text).then(done, select); } catch (e) { select(); }
+  });
+  box.appendChild(b);
+});
+</script>

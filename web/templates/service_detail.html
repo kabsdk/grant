@@ -1,0 +1,22 @@
+{{define "service_detail"}}{{template "head" .}}
+{{$s := .Data.Service}}{{$base := printf "/services/%s" $s.ID}}{{$active := eq $s.Status "active"}}
+<div class="actions">
+  <div style="flex:1"><h1 style="margin-bottom:.25rem">{{$s.DisplayName}}</h1><code>{{$s.Name}}</code> {{template "status" $s.Status}}</div>
+  {{if .Can.manage_catalog}}<a class="button" href="{{$base}}/edit">Edit</a>{{end}}
+</div>
+{{if $s.Description}}<p>{{$s.Description}}</p>{{end}}
+<p>{{if $s.URL}}<strong>Address:</strong> <a href="{{$s.URL}}" rel="noopener noreferrer">{{$s.URL}}</a> · {{end}}<strong>Domain:</strong> <code>{{displayPath $s.Domain}}</code></p>
+
+<section><h2>In My account</h2>
+{{if $active}}<p>People see this service in My account and can request the roles below.</p>{{else}}<p>Hidden from My account. Nobody loses access while it is disabled.</p>{{end}}
+{{if .Can.manage_catalog}}<form method="post" action="{{$base}}/status">{{template "csrf" .}}<input type="hidden" name="revision" value="{{$s.Revision}}">
+{{if $active}}<input type="hidden" name="status" value="disabled"><button class="secondary">Disable</button>{{else}}<input type="hidden" name="status" value="active"><button>Enable</button>{{end}}</form>{{end}}
+</section>
+
+<section><h2>Roles people can request</h2><p class="muted-text">My account shows each role by its display name. A service offers requestable roles from <code>{{displayPath $s.Domain}}</code> or the domains below it; their owners approve requests as usual.</p>
+  {{if .Data.Roles}}<table><thead><tr><th>Shown as</th><th>Role</th><th></th></tr></thead><tbody>{{range .Data.Roles}}<tr><td>{{.DisplayName}}{{if or (ne .Status "active") (not .Requestable) (not .InDomain)}} <span class="tag pending">not shown: {{if ne .Status "active"}}{{.Status}}{{else if not .Requestable}}not requestable{{else}}outside the domain ({{displayPath .Domain}}){{end}}</span>{{end}}</td><td><a href="/roles/{{.ID}}"><code>{{.Name}}</code></a></td>{{if $.Can.manage_catalog}}<td><form method="post" action="{{$base}}/roles/{{.Name}}/remove">{{template "csrf" $}}<button class="danger">Remove</button></form></td>{{end}}</tr>{{end}}</tbody></table>{{else}}{{template "empty" .}}{{end}}
+  {{if .Can.manage_catalog}}{{if .Data.Choices}}<form class="inline" method="post" action="{{$base}}/roles/add">{{template "csrf" $}}<div><label for="role_name">Role</label><select id="role_name" name="role_name" required>{{range .Data.Choices}}<option value="{{.Name}}">{{.DisplayName}} ({{.Name}}{{if ne .Domain $s.Domain}}, {{displayPath .Domain}}{{end}})</option>{{end}}</select></div><button>Add role</button></form>
+  {{else}}<p class="muted-text">No other requestable roles in <code>{{displayPath $s.Domain}}</code> or below. Create one, or make one requestable, to offer it here.</p>{{end}}{{end}}
+</section>
+{{if .Data.History.FullURL}}{{template "history_section" .Data.History}}{{end}}
+{{template "foot" .}}{{end}}

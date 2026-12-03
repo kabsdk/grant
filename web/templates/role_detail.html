@@ -1,0 +1,24 @@
+{{define "role_detail"}}{{template "head" .}}
+{{$r := .Data.Role}}{{$base := printf "/roles/%s" $r.ID}}{{$active := eq $r.Status "active"}}
+<div class="actions">
+  <div style="flex:1"><h1 style="margin-bottom:.25rem">{{$r.DisplayName}}</h1><code>{{$r.Name}}</code> {{template "status" $r.Status}}{{if $r.Builtin}} {{template "builtin"}}{{end}}</div>
+  {{if and $active $r.Requestable (not $r.Builtin)}}<a class="button secondary" href="/requests/new?type=role&amp;name={{urlquery $r.Name}}">Request</a>{{end}}
+  {{if and .Can.manage_catalog (ne $r.Status "retired") (not $r.Builtin)}}<a class="button" href="{{$base}}/edit">Edit</a>{{end}}
+</div>
+<p>{{$r.Description}}</p>
+<p><strong>Domain:</strong> <code>{{displayPath $r.Domain}}</code></p>
+{{if $r.Builtin}}<section><h2>Everyone's role</h2><p>Every user has <code>{{$r.Name}}</code> automatically; it can't be added or removed. Add a group here to give it to everyone.</p></section>
+{{else}}{{template "settings" $r}}
+{{if .Can.manage_catalog}}{{template "lifecycle" (lifecycle $base $r.Status $r.Revision $.CSRF)}}{{end}}
+
+<section><h2>Members</h2>
+  {{if .Data.DirectUsers}}<table>{{range .Data.DirectUsers}}<tr><td><a href="/users/{{.OtherID}}"><code>{{.OtherName}}</code></a></td>{{if $.Can.manage_members}}<td><form method="post" action="{{$base}}/assignments/{{.OtherName}}/remove">{{template "csrf" $}}<button class="danger">Remove</button></form></td>{{end}}</tr>{{end}}</table>{{else}}{{template "empty" .}}{{end}}
+  {{if and .Can.manage_members $active}}{{if $r.DirectAdd}}<form class="inline" method="post" action="{{$base}}/assignments/add">{{template "csrf" $}}<div><label for="username">Username</label><input id="username" name="username" required autocomplete="off"></div><button>Add member</button></form>{{else}}<p class="muted-text">Members only come through approved requests.</p>{{end}}{{end}}
+</section>{{end}}
+
+<section><h2>Groups</h2><p class="muted-text">Members of <code>{{$r.Name}}</code> get these groups. Roles hold groups only.</p>
+  {{if .Data.GrantedGroups}}<table>{{range .Data.GrantedGroups}}<tr><td><a href="/groups/{{.GrantedID}}"><code>{{.GrantedName}}</code></a></td>{{if and $.Can.manage_catalog (ne .GrantedName "g_iam_user")}}<td><form method="post" action="{{$base}}/granted-groups/{{.GrantedName}}/remove">{{template "csrf" $}}<button class="danger">Remove</button></form></td>{{end}}</tr>{{end}}</table>{{else}}{{template "empty" .}}{{end}}
+  {{if and .Can.manage_catalog $active}}<form class="inline" method="post" action="{{$base}}/granted-groups/add">{{template "csrf" $}}<div><label for="granted_group_name">Group</label><input id="granted_group_name" name="granted_group_name" placeholder="g_kubernetes_reader" required autocomplete="off"></div><button>Add group</button></form>{{end}}
+</section>
+{{if .Data.History.FullURL}}{{template "history_section" .Data.History}}{{end}}
+{{template "foot" .}}{{end}}

@@ -1,0 +1,32 @@
+{{define "ldap_tree_nodes"}}{{range .}}<li data-ldap-tree-item data-search="{{.Label}} {{.DN}}">{{if .Children}}<details open><summary class="ldap-tree-entry" data-ldap-target="{{.PanelID}}" aria-controls="{{.PanelID}}"><span class="ldap-node-icon {{.Kind}}" aria-hidden="true"></span><span>{{.Label}}</span></summary><ul role="group">{{template "ldap_tree_nodes" .Children}}</ul></details>{{else}}<button type="button" class="ldap-tree-entry" data-ldap-target="{{.PanelID}}" aria-controls="{{.PanelID}}"><span class="ldap-node-icon {{.Kind}}" aria-hidden="true"></span><span>{{.Label}}</span></button>{{end}}</li>{{end}}{{end}}
+
+{{define "ldap_explorer"}}{{template "head" .}}
+<div class="actions"><div style="flex:1"><h1 style="margin-bottom:.25rem">LDAP explorer</h1><p>Browse the directory information tree and inspect entries. Read-only.</p></div><a class="button secondary" href="/operations/ldap">Sync status</a></div>
+{{if not .Data.Available}}
+<p class="notice"><strong>LDAP is disabled.</strong> Enable the LDAP connector to browse directory entries.</p>
+{{else}}
+<section class="ldap-browser" data-ldap-browser>
+  <aside class="ldap-tree-pane" aria-label="Directory information tree">
+    <div class="ldap-pane-heading"><div><strong>Directory tree</strong><span>{{len .Data.Snapshot.Users}} people · {{len .Data.Snapshot.Groups}} groups</span></div><a href="/operations/ldap/explorer" title="Refresh directory">Refresh</a></div>
+    <label class="ldap-filter"><span class="visually-hidden">Filter directory entries</span><input type="search" data-ldap-filter placeholder="Filter entries…" autocomplete="off"></label>
+    <div class="ldap-filter-status muted-text" data-ldap-filter-status aria-live="polite"></div>
+    <nav class="ldap-tree-scroll" aria-label="LDAP entries">
+      <button type="button" class="ldap-tree-entry ldap-tree-root is-selected" data-ldap-target="ldap-directory-details" aria-controls="ldap-directory-details" aria-current="true"><span class="ldap-node-icon directory" aria-hidden="true"></span><span>{{.Data.Snapshot.Endpoint}}</span></button>
+      <ul class="ldap-tree" role="tree">{{template "ldap_tree_nodes" .Data.Tree}}</ul>
+    </nav>
+  </aside>
+  <div class="ldap-inspector-pane" aria-live="polite">
+    <article id="ldap-directory-details" class="ldap-entry-details" data-ldap-panel>
+      <header><div><span class="ldap-eyebrow">Connection</span><h2>{{.Data.Snapshot.Endpoint}}</h2></div><span class="tag active">connected</span></header>
+      <dl class="ldap-entry-summary"><dt>People base DN</dt><dd><code>{{.Data.Snapshot.UsersBaseDN}}</code></dd>{{if and .Data.Snapshot.ServiceAccountsBaseDN (ne .Data.Snapshot.ServiceAccountsBaseDN .Data.Snapshot.UsersBaseDN)}}<dt>Service accounts base DN</dt><dd><code>{{.Data.Snapshot.ServiceAccountsBaseDN}}</code></dd>{{end}}<dt>Groups base DN</dt><dd><code>{{.Data.Snapshot.GroupsBaseDN}}</code></dd><dt>Entries</dt><dd>{{len .Data.Snapshot.Users}} people · {{len .Data.Snapshot.Groups}} groups</dd></dl>
+    </article>
+    {{range .Data.Entries}}<article id="{{.PanelID}}" class="ldap-entry-details" data-ldap-panel hidden>
+      <header><div><span class="ldap-eyebrow">{{if eq .Kind "person"}}Person entry{{else if eq .Kind "group"}}Group entry{{else}}Directory container{{end}}</span><h2>{{.Label}}</h2></div>{{if .Managed}}<span class="tag active">Grant managed</span>{{end}}</header>
+      <div class="ldap-dn"><span>Distinguished name</span><code>{{.DN}}</code></div>
+      {{if .Attributes}}<table class="ldap-attributes"><thead><tr><th>Attribute</th><th>Value</th></tr></thead><tbody>{{range .Attributes}}<tr><th scope="row"><code>{{.Name}}</code></th><td>{{range .Values}}<code class="ldap-attribute-value">{{.}}</code>{{end}}</td></tr>{{end}}</tbody></table>{{else}}<p class="muted-text">This structural node is inferred from the configured LDAP base DNs.</p>{{end}}
+    </article>{{end}}
+  </div>
+</section>
+<script src="/static/ldap_explorer.js" defer></script>
+{{end}}
+{{template "foot" .}}{{end}}

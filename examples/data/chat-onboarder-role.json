@@ -1,0 +1,6 @@
+{
+  "type": "role",
+  "name": "r_chat_onboarder",
+  "domain": "chat",
+  "display_name": "Chat onboarder"
+}

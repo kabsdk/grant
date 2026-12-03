@@ -1,0 +1,25 @@
+{{define "account-recovery"}}{{template "head" .}}<div class="col">
+{{if or .Data.Proof .Data.Limited}}<script src="/reset-password/confirmation.js" defer></script>{{end}}
+{{if .Data.Request}}<form class="panel stack" action="/forgot-password" method="post">{{template "csrf" .}}
+<div><h1>Forgot your password?</h1><p class="lead">Enter your username. If your email address is confirmed, we'll email you a link to choose a new password.</p></div>
+{{if .Data.Message}}<p class="notice" role="status">{{.Data.Message}}</p>{{end}}
+<div class="field"><label for="username">Username</label><input id="username" name="username" autocomplete="username" maxlength="63" autocapitalize="none" spellcheck="false" required autofocus></div>
+<button type="submit" class="full">Send link</button></form>
+{{else if .Data.Limited}}<form class="panel stack" action="/reset-password/complete" method="post">{{template "csrf" .}}<input type="hidden" name="expected_policy_revision" value="{{.Data.Policy.Revision}}">
+<div><h1>Choose a new password</h1><p class="lead">Saving signs you out of Grant in every browser.</p></div>
+{{if .Data.Message}}<p class="notice" role="status">{{.Data.Message}}</p>{{end}}
+<div class="field"><label for="new-password">New password</label><input id="new-password" type="password" name="new_password" autocomplete="new-password" required autofocus></div>
+<div class="field"><label for="confirmation">Type it again</label><input id="confirmation" type="password" name="confirmation" autocomplete="new-password" required></div>
+{{template "password-rules" .Data.Policy}}
+<button type="submit" class="full">Save new password</button></form>
+{{else if .Data.Proof}}<section class="panel"><h1>{{.Title}}</h1>
+{{if .Data.Message}}<p role="status">{{.Data.Message}}</p>{{end}}
+<p id="link-status" role="status" hidden></p>
+<div id="link-continue" class="stack"><p class="lead">Continue to choose a new password. Opening this page doesn't change your password.</p>
+<form action="/reset-password/prove" method="post">{{template "csrf" .}}<input id="reset-token" type="hidden" name="token" value=""><button type="submit" class="full">Continue</button></form></div>
+<noscript><p class="notice">Turn on JavaScript to continue from the link in your email.</p></noscript></section>
+{{else}}<section class="panel"><h1>{{.Title}}</h1>{{if .Data.Message}}<p role="status">{{.Data.Message}}</p>{{end}}</section>{{end}}
+{{if .Data.Done}}<a class="button full" href="{{.Data.SignInURL}}">Sign in</a>
+{{else if .Data.SignInOnly}}<a class="button full" href="{{.Data.SignInURL}}">Back to sign in</a>
+{{else}}<p class="row">{{if .Data.Retry}}<a href="/reset-password">Try again</a> · {{end}}<a href="{{.Data.SignInURL}}">Back to sign in</a>{{if or .Data.Result .Data.Proof}} · <a href="/forgot-password">Ask for a new link</a>{{end}}</p>{{end}}
+</div>{{template "foot" .}}{{end}}

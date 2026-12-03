@@ -1,0 +1,29 @@
+{{define "login"}}{{template "head" .}}
+<div class="auth-card">
+<h1>{{if .Data.BreakGlass}}Recovery sign in{{else}}Sign in to Grant{{end}}</h1>
+{{if .Data.BreakGlass}}
+<p>Use <code>administrator</code> and your recovery password.</p>
+<form method="post" action="/login/break-glass">
+{{template "csrf" .}}<input type="hidden" name="next" value="{{.Data.Next}}">
+<label for="username">Username</label><input id="username" name="username" value="{{.Data.Username}}" autocomplete="username" autofocus required>
+<label for="password">Password</label><input id="password" type="password" name="password" autocomplete="current-password" required>
+<div class="actions"><button type="submit">Sign in</button></div></form>
+<p class="muted-text"><small><a href="/login?next={{.Data.Next | urlquery}}">Back to normal sign in</a></small></p>
+{{else if eq .Data.Method "oidc"}}
+<p>Continue to the configured identity provider.</p>
+{{if .Data.SelfService}}<form method="post" action="/login/oidc">{{template "csrf" .}}<div class="actions"><button type="submit">Sign in with {{.Data.ProviderName}}</button></div></form>
+{{else}}<div class="actions"><a class="button primary" href="/login/oidc?next={{.Data.Next | urlquery}}">Sign in with {{.Data.ProviderName}}</a></div>{{end}}
+{{else if eq .Data.Method "ldap"}}
+<p>Use your LDAP username and password.</p>
+<form method="post" action="/login">
+{{template "csrf" .}}{{if not .Data.SelfService}}<input type="hidden" name="next" value="{{.Data.Next}}">{{end}}
+<label for="username">Username</label><input id="username" name="username" value="{{.Data.Username}}" autocomplete="username" autofocus required{{if .Data.SelfService}} maxlength="63" autocapitalize="none" spellcheck="false"{{end}}>
+<label for="password">Password</label><input id="password" type="password" name="password" autocomplete="current-password" required>
+<div class="actions"><button type="submit">Sign in</button></div></form>
+{{else}}<p>Normal sign-in is not configured.</p>{{end}}
+{{if and .Data.SelfService (not .Data.BreakGlass)}}<p><a href="{{.Data.RecoveryURL}}">Forgot password?</a></p>{{end}}
+{{if not .Data.BreakGlass}}<p class="muted-text"><small>
+{{if .Data.SelfService}}This is selfservice. The <code>administrator</code> recovery account does not sign in here.
+{{else}}<a href="/login/break-glass?next={{.Data.Next | urlquery}}">Administrator recovery sign in</a>{{end}}
+</small></p>{{end}}
+</div>{{template "foot" .}}{{end}}

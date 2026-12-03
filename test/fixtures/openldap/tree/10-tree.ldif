@@ -1,0 +1,18 @@
+# Empty development directory. Grant creates every user and group entry.
+dn: dc=grant,dc=test
+objectClass: dcObject
+objectClass: organization
+dc: grant
+o: Grant development
+
+dn: ou=people,dc=grant,dc=test
+objectClass: organizationalUnit
+ou: people
+
+dn: ou=system,dc=grant,dc=test
+objectClass: organizationalUnit
+ou: system
+
+dn: ou=groups,dc=grant,dc=test
+objectClass: organizationalUnit
+ou: groups

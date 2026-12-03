@@ -1,0 +1,18 @@
+{{define "status_confirm"}}{{template "head" .}}
+{{$data := .Data}}
+<h1>{{if eq .Data.Status "disabled"}}Disable{{else}}Retire{{end}} <code>{{displayPath .Data.Name}}</code>?</h1>
+{{if eq .Data.Status "disabled"}}<p>Disabling pauses it. Its members and links stay, and come back when it is enabled again.</p>
+{{else if eq .Data.Kind "domain"}}<p>Retiring a domain ends its owners and delegations. Restoring brings it back empty.</p>
+{{else}}<p>Retiring removes all its members and links, and cancels pending requests. Restoring brings it back empty, with the same name and number.</p>{{end}}
+{{with .Data.Contents}}{{if or .Subdomains .Users .Groups .Roles}}<section><h2>Still inside</h2>
+<p>{{len .Subdomains}} subdomains, {{len .Users}} users, {{len .Groups}} groups, {{len .Roles}} roles. Move them out first, or retire everything inside together with the domain.</p>
+<ul class="compact-list">{{range .Subdomains}}<li>domain <code>{{.Name}}</code></li>{{end}}{{range .Users}}<li>user <code>{{.Name}}</code></li>{{end}}{{range .Groups}}<li>group <code>{{.Name}}</code></li>{{end}}{{range .Roles}}<li>role <code>{{.Name}}</code></li>{{end}}</ul></section>{{end}}{{end}}
+<section><h2>Who loses what</h2>
+{{if .Data.Impact.Losses}}<p>{{.Data.Impact.Users}} {{if eq .Data.Impact.Users 1}}user loses{{else}}users lose{{end}} access{{if and .Data.Contents (eq .Data.Kind "domain")}} if everything inside is retired{{end}}:</p>
+<table><thead><tr><th>User</th><th>Loses</th></tr></thead><tbody>{{range .Data.Impact.Losses}}<tr><td><code>{{.Username}}</code></td><td>{{.Type}} <code>{{.Name}}</code></td></tr>{{end}}</tbody></table>
+{{else}}<p>Nobody loses anything.</p>{{end}}
+</section>
+<form method="post" action="{{.Data.Action}}">{{template "csrf" .}}<input type="hidden" name="revision" value="{{.Data.Revision}}"><input type="hidden" name="status" value="{{.Data.Status}}">
+{{with .Data.Contents}}{{if or .Subdomains .Users .Groups .Roles}}<label class="check"><input type="checkbox" name="retire_contents" value="true" required> Also retire everything inside</label>{{end}}{{end}}
+<div class="actions"><button class="danger">{{if eq .Data.Status "disabled"}}Disable{{else}}Retire{{end}}</button><a href="{{.Data.BackURL}}">Cancel</a></div></form>
+{{template "foot" .}}{{end}}

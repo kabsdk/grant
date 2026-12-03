@@ -1,0 +1,6 @@
+{
+  "type": "group",
+  "name": "g_chat_user",
+  "domain": "chat",
+  "display_name": "Chat users"
+}

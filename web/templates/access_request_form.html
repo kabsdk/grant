@@ -1,0 +1,7 @@
+{{define "access_request_form"}}{{template "head" .}}<h1>Request access</h1><p>Anyone may request a group or role, for themselves or for someone else. The owners of its domain, or the domains above, approve.</p>
+<form method="post">{{template "csrf" .}}<input type="hidden" name="idempotency_key" value="{{.Data.IdempotencyKey}}">
+<label for="subject">For</label><input id="subject" name="subject" value="{{.Data.Subject}}" required autocomplete="off">
+<label for="target_type">Kind</label><select id="target_type" name="target_type"><option value="role" {{if eq .Data.TargetType "role"}}selected{{end}}>Role</option><option value="group" {{if eq .Data.TargetType "group"}}selected{{end}}>Group</option></select>
+<label for="target_name">Name</label><input id="target_name" name="target_name" value="{{.Data.TargetName}}" placeholder="r_kubernetes_operator" required autocomplete="off">
+<label for="reason">Reason</label><textarea id="reason" name="reason">{{.Data.Reason}}</textarea>
+<div class="actions"><button type="submit">Submit request</button><a href="/requests">Cancel</a></div></form>{{template "foot" .}}{{end}}

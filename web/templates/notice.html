@@ -1,0 +1,1 @@
+{{define "notice"}}{{template "head" .}}<h1>{{.Data.Heading}}</h1><p role="status">{{.Data.Message}}</p><p><a class="button" href="{{.Data.BackURL}}">{{.Data.BackLabel}}</a></p>{{template "foot" .}}{{end}}

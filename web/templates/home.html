@@ -1,0 +1,10 @@
+{{define "home"}}{{template "head" .}}<h1>Grant</h1><p>Who has which groups and roles, who may change that, and how to ask for access.</p>
+<div class="grid">
+<a class="card" href="/users"><h2>Users</h2><p>People and service accounts, and everything they have.</p></a>
+<a class="card" href="/domains"><h2>Domains</h2><p>Folders with owners. Owners run their domain and everything below it.</p></a>
+<a class="card" href="/groups"><h2>Groups</h2><p>What reaches LDAP and Linux. Groups can include other groups.</p></a>
+<a class="card" href="/roles"><h2>Roles</h2><p>Bundles of groups to give together.</p></a>
+<a class="card" href="/requests"><h2>Requests</h2><p>Ask for a group or role, for yourself or someone else.</p></a>
+<a class="card" href="/approvals"><h2>Approvals</h2><p>Requests waiting for your decision.</p></a>
+{{if .IsAdmin}}<a class="card" href="/operations/ldap"><h2>LDAP</h2><p>Sync status, drift, and the directory explorer.</p></a>{{end}}
+</div>{{template "foot" .}}{{end}}

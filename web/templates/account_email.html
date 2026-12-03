@@ -1,0 +1,18 @@
+{{define "email-confirmation"}}{{template "head" .}}<div class="col"><script src="/email/confirmation.js" defer></script>
+<form id="mail-check" hidden><input type="hidden" name="csrf_token" value="{{.Data.CheckCSRF}}"></form>
+<section class="panel" id="mail-ready"><h1>Confirm your email address</h1><p class="lead">Opening this page changes nothing.</p><button id="mail-confirm" type="button" class="full">Confirm my email address</button></section>
+<section class="panel" id="mail-verified" hidden><h1>Email address confirmed</h1><p class="lead">You can reset a forgotten password with it from now on.</p><a class="button full" href="/login">Sign in</a></section>
+<section class="panel" id="mail-failed" hidden><h1>Email address not confirmed</h1><p id="mail-message" role="status"></p><a class="button full" href="/login">Back to sign in</a></section>
+<section class="panel" id="mail-change" hidden><h1>Confirm your new email address</h1>
+{{if .Data.AccountCSRF}}<p class="lead">Confirm the new address for your signed-in account. You'll save the change next.</p>
+<form action="/email/confirm" method="post" class="row"><input type="hidden" name="csrf_token" value="{{.Data.AccountCSRF}}"><input id="mail-token" type="hidden" name="token" value="">
+<button type="submit">Confirm email address</button><a class="button quiet" href="/account">Cancel</a></form>
+{{else}}<p class="lead">Sign in to the account that asked for this change in another tab, then continue here.</p>
+<div class="row"><a class="button secondary" href="/login" target="_blank" rel="noopener noreferrer">Sign in in another tab</a><a class="button" id="mail-continue" href="/email/confirm/continue">Continue to confirmation</a><a class="button quiet" href="/account">Cancel</a></div>{{end}}</section>
+<noscript><p class="notice">Turn on JavaScript to continue from the link in your email.</p></noscript></div>{{template "foot" .}}{{end}}
+
+{{define "email-cancellation"}}{{template "head" .}}<div class="col"><script src="/email/confirmation.js" defer></script>
+<form class="panel stack" action="/email/cancel-link" method="post">{{template "csrf" .}}<input id="mail-token" type="hidden" name="token" value="">
+<div><h1>Approve email change</h1><p class="lead">Someone asked to move this Grant account to a new email address. It can only happen if this address approves. Opening this page changes nothing.</p></div>
+<div class="row"><button type="submit" name="decision" value="confirm">Yes, I asked for this</button><button class="secondary" type="submit" name="decision" value="cancel">No, cancel the change</button></div></form>
+<noscript><p class="notice">Turn on JavaScript to continue from the link in your email.</p></noscript></div>{{template "foot" .}}{{end}}

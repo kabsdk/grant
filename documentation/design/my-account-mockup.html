@@ -1,0 +1,543 @@
+<!-- Clickable mockup of Grant's My account (selfservice_ui): the welcome email and first password, sign-in,
+     the account page, services, changing the password or email address, and forgotten-password recovery.
+     The dashed panel plays the people and mailboxes outside the page. Example data: Dave Jensen (dave) and
+     the services Chat, Monitoring and Wiki. Nothing here talks to a real Grant. -->
+<title>Grant My account</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: an ink top bar; one centred column per task, narrow for forms and wider for the account and
+   services; panels with clear edges; a dashed mockup panel in the corner that is not part of the product. */
+:root {
+  --bg: #f3f5f7; --surface: #ffffff; --surface-2: #edf0f3; --line: #dce2e7; --line-strong: #c3ccd4;
+  --fg: #16202a; --muted: #56626e; --accent: #1a5fc2; --accent-soft: #e3ecf9; --accent-fg: #ffffff;
+  --ink: #17222d; --ink-fg: #e9eff4; --ink-muted: #a7b8c7; --ink-line: #33475a;
+  --good: #1a7a47; --good-soft: #e3f3e9; --warn: #8a5a00; --warn-soft: #fbf1dc; --bad: #b42318; --bad-soft: #fbe7e7;
+  --shadow: 0 10px 34px rgba(15, 24, 33, .16);
+  --font-ui: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --r: 6px;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0e1317; --surface: #151c22; --surface-2: #1b242b; --line: #29343d; --line-strong: #3a4753;
+  --fg: #dce4ea; --muted: #96a3ae; --accent: #74a3ff; --accent-soft: #1a2a42; --accent-fg: #0e1317;
+  --ink: #0a0e12; --ink-fg: #dce4ea; --ink-muted: #8a9aa7; --ink-line: #26313b;
+  --good: #4fd08a; --good-soft: #12301f; --warn: #efb23a; --warn-soft: #382c14; --bad: #ff7a7a; --bad-soft: #3a1c1e;
+  --shadow: 0 10px 34px rgba(0, 0, 0, .55); color-scheme: dark;
+} }
+:root[data-theme="dark"] {
+  --bg: #0e1317; --surface: #151c22; --surface-2: #1b242b; --line: #29343d; --line-strong: #3a4753;
+  --fg: #dce4ea; --muted: #96a3ae; --accent: #74a3ff; --accent-soft: #1a2a42; --accent-fg: #0e1317;
+  --ink: #0a0e12; --ink-fg: #dce4ea; --ink-muted: #8a9aa7; --ink-line: #26313b;
+  --good: #4fd08a; --good-soft: #12301f; --warn: #efb23a; --warn-soft: #382c14; --bad: #ff7a7a; --bad-soft: #3a1c1e;
+  --shadow: 0 10px 34px rgba(0, 0, 0, .55); color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.55 var(--font-ui); }
+a { color: var(--accent); }
+a:hover { color: var(--fg); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mono { font-family: var(--font-mono); font-size: .92em; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* The product's top bar. */
+.top { background: var(--ink); color: var(--ink-fg); }
+.top-in { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; min-height: 52px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+.mark { width: 22px; height: 22px; border-radius: 5px; background: var(--accent); color: var(--accent-fg); display: grid; place-items: center; font-size: 12px; font-weight: 600; }
+.brand small { color: var(--ink-muted); font-weight: 400; font-size: 14px; }
+.top nav { display: flex; gap: 20px; }
+.top nav a { color: var(--ink-muted); text-decoration: none; padding: 14px 0 12px; border-bottom: 2px solid transparent; }
+.top nav a:hover { color: var(--ink-fg); }
+.top nav a[aria-current="page"] { color: var(--ink-fg); border-bottom-color: var(--accent); }
+.who { margin-left: auto; display: flex; align-items: center; gap: 12px; color: var(--ink-muted); }
+.who button { font: inherit; color: var(--ink-fg); background: transparent; border: 1px solid var(--ink-line); border-radius: var(--r); padding: 5px 12px; cursor: pointer; }
+
+/* Mail views show the message as it would arrive. */
+.mailtop { background: var(--surface-2); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px;
+  padding-block: 10px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+
+main { padding-block: 32px 140px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.col { max-width: 420px; margin: 0 auto; display: grid; gap: 16px; }
+.col.mid { max-width: 560px; }
+.col.wide { max-width: 900px; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 24px; min-width: 0; }
+h1 { font-size: 24px; line-height: 1.25; margin: 0 0 6px; font-weight: 600; text-wrap: balance; }
+h2 { font-size: 15px; margin: 0 0 12px; font-weight: 600; }
+.lead { color: var(--muted); margin: 0 0 20px; }
+.back { text-decoration: none; justify-self: start; }
+form { display: grid; gap: 16px; }
+.field { display: grid; gap: 6px; }
+label { font-weight: 500; }
+input { font: inherit; width: 100%; min-height: 42px; padding: 8px 11px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); color: var(--fg); }
+input:focus-visible { outline-offset: 0; border-color: var(--accent); }
+.pwrow { display: flex; gap: 8px; }
+.pwrow input { flex: 1; min-width: 0; }
+.btn { font: inherit; font-weight: 600; min-height: 42px; padding: 0 16px; border-radius: var(--r); border: 1px solid transparent;
+  background: var(--accent); color: var(--accent-fg); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+.btn:hover { color: var(--accent-fg); filter: brightness(1.06); }
+.btn.full { width: 100%; }
+.btn.ghost { background: transparent; color: var(--accent); border-color: var(--line-strong); }
+.btn.quiet { background: transparent; color: var(--muted); border-color: var(--line); font-weight: 500; }
+.btn.ghost:hover, .btn.quiet:hover { color: var(--fg); filter: none; }
+.btn:disabled { opacity: .45; cursor: not-allowed; filter: none; }
+.btn.small { min-height: 34px; padding: 0 12px; font-size: 14px; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.hint { color: var(--muted); font-size: 13.5px; margin: 0; }
+.err { color: var(--bad); font-size: 14px; margin: 0; min-height: 1.4em; }
+.rules { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.rules li { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.rules li.ok { color: var(--good); }
+.rules li.bad { color: var(--bad); }
+.rules svg { flex: none; }
+.notice { border-radius: var(--r); padding: 11px 14px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.notice.good { background: var(--good-soft); color: var(--good); }
+.notice.bad { background: var(--bad-soft); color: var(--bad); }
+.notice.info { background: var(--accent-soft); color: var(--fg); }
+.notice button { font: inherit; font-weight: 600; color: inherit; background: transparent; border: 0; cursor: pointer; min-height: 32px; }
+.badge { font-size: 12px; font-weight: 600; padding: 1px 9px; border-radius: 999px; white-space: nowrap; }
+.badge.good { background: var(--good-soft); color: var(--good); }
+.badge.warn { background: var(--warn-soft); color: var(--warn); }
+.badge.muted { background: var(--surface-2); color: var(--muted); }
+.head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.sub { color: var(--muted); margin: 0; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.kv { display: grid; gap: 14px; }
+.k { color: var(--muted); font-size: 13px; }
+.v { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
+.span { grid-column: 1 / -1; }
+.tablebox { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); }
+td { padding: 10px 10px 10px 0; border-bottom: 1px solid var(--line); }
+tr:last-child td { border-bottom: 0; }
+.svc { display: grid; gap: 14px; }
+.svc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
+.svc-head h2 { font-size: 18px; margin: 0; }
+.roles { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.roles li { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.roles li:last-child { border-bottom: 0; padding-bottom: 0; }
+.roles .name { font-weight: 500; }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 18px; }
+.steps li { display: flex; gap: 14px; }
+.dot { flex: none; width: 30px; height: 30px; border-radius: 999px; display: grid; place-items: center; font-weight: 600; font-size: 14px; }
+.dot.done { background: var(--good-soft); color: var(--good); }
+.dot.now { background: var(--warn-soft); color: var(--warn); }
+.dot.later { border: 1px solid var(--line-strong); color: var(--muted); }
+.steps .t { font-weight: 600; }
+.steps .d { color: var(--muted); }
+.done-mark { width: 52px; height: 52px; border-radius: 999px; display: grid; place-items: center; background: var(--good-soft); color: var(--good); margin: 0 auto 14px; }
+.center { text-align: center; }
+.mail { max-width: 600px; margin: 0 auto; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
+.mail dl { margin: 0; padding: 14px 22px; display: grid; grid-template-columns: 70px 1fr; gap: 4px 8px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.mail dt { color: var(--muted); }
+.mail dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.mail .body { padding: 28px 30px 26px; display: grid; gap: 12px; }
+.mail .body p { margin: 0; }
+.mail .fine { color: var(--muted); font-size: 14px; }
+
+/* The mockup panel: dashed, so nobody mistakes it for the product. */
+.mock { position: fixed; z-index: 20; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  width: 320px; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); overflow-y: auto; background: var(--surface-2); border: 1px dashed var(--line-strong);
+  border-radius: var(--r); padding: 10px 12px; display: grid; gap: 8px; font-size: 12.5px; box-shadow: var(--shadow); }
+.mock b { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.mock .acts { display: flex; flex-wrap: wrap; gap: 5px; }
+.mock button { font: inherit; font-size: 12.5px; color: var(--fg); padding: 4px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); cursor: pointer; }
+.mock button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.mock .foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.mock .foot span { color: var(--muted); }
+.mock .hide { border: 0; background: none; color: var(--muted); padding: 0; }
+.mock-open { position: fixed; z-index: 20; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  font: inherit; font-size: 12.5px; padding: 6px 10px; border: 1px dashed var(--line-strong); border-radius: var(--r); background: var(--surface-2); color: var(--muted); cursor: pointer; }
+.toast { position: fixed; z-index: 30; left: 50%; transform: translateX(-50%); bottom: calc(24px + env(safe-area-inset-bottom, 0px)); max-width: calc(100vw - 32px);
+  background: var(--ink); color: var(--ink-fg); padding: 10px 16px; border-radius: var(--r); box-shadow: var(--shadow); }
+@media (max-width: 760px) { .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); } }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+
+<div id="app"></div>
+<aside class="mock" id="mock" aria-label="Mockup controls">
+  <b>Mockup: make something happen</b>
+  <div class="acts">
+    <button type="button" data-sim="welcome">Dave's welcome email arrives</button>
+    <button type="button" data-sim="skip">Skip ahead: Dave is signed in</button>
+  </div>
+  <div class="acts">
+    <button type="button" data-sim="new">Open the link at the new address</button>
+    <button type="button" data-sim="old">Approve from the original address</button>
+    <button type="button" data-sim="taken">Another account confirms the new address</button>
+  </div>
+  <div class="acts">
+    <button type="button" data-sim="approve">A manager approves a request</button>
+    <button type="button" data-sim="resetmail">Open the password reset email</button>
+    <button type="button" data-sim="expire">Session expires</button>
+  </div>
+  <div class="acts" aria-label="Theme">
+    <button type="button" data-theme-pick="auto" aria-pressed="true">Theme: auto</button>
+    <button type="button" data-theme-pick="light" aria-pressed="false">Light</button>
+    <button type="button" data-theme-pick="dark" aria-pressed="false">Dark</button>
+    <button type="button" data-sim="reset">Reset</button>
+  </div>
+  <div class="foot"><span>Example data. Nothing reaches a real Grant.</span><button type="button" class="hide" data-sim="hide">Hide</button></div>
+</aside>
+<button type="button" class="mock-open" id="mock-open" data-sim="show" hidden>Mockup controls</button>
+<div id="toast-root" aria-live="polite"></div>
+
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const MINIMUM = 12;
+const ICON = {
+  ok: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  bad: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>',
+  wait: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="7"/></svg>'
+};
+const SERVICES = [
+  { name: "Chat", about: "Team chat in the browser and on your phone.", url: "https://chat.example.org", roles: [
+    { id: "chat_user", name: "Chat user", about: "Sign in to chat, join rooms and make calls." }] },
+  { name: "Monitoring", about: "Dashboards for the servers and the apps on them.", url: "https://monitoring.example.org", roles: [
+    { id: "dashboard_viewer", name: "Dashboard viewer", about: "See every dashboard." },
+    { id: "dashboard_editor", name: "Dashboard editor", about: "Change dashboards. Needs two approvals." }] },
+  { name: "Wiki", about: "The team handbook and how-tos.", url: "https://wiki.example.org", roles: [
+    { id: "wiki_reader", name: "Wiki reader", about: "Read every page." }] }
+];
+const SIGNED_IN = ["account", "services", "password", "email"];
+
+// Dave has just been created: no password yet, his address unconfirmed, and Chat already granted.
+function initial() {
+  return {
+    signedIn: false, hasPassword: false, welcomeUsed: false,
+    name: "Dave Jensen", username: "dave", email: "dave@example.org", confirmed: false,
+    roles: { chat_user: "active", dashboard_viewer: "pending", dashboard_editor: "available", wiki_reader: "available" },
+    accountNote: null, signInNote: null, editingName: false, verifySent: false,
+    change: null, emailSaved: null, taken: null,
+    forgotSent: false, forgotAsked: false, resetReady: false, passwordChanged: false
+  };
+}
+let S = initial();
+let view = "";
+
+function go(to) { if (location.hash.slice(1) === to) render(); else location.hash = to; }
+let toastTimer;
+function toast(message) {
+  $("#toast-root").innerHTML = `<div class="toast" role="status">${esc(message)}</div>`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("#toast-root").innerHTML = ""; }, 3600);
+}
+
+function topBar() {
+  if (view.startsWith("mail-")) return `<div class="mailtop">Example inbox · ${esc(S.email)}</div>`;
+  const nav = S.signedIn && SIGNED_IN.includes(view)
+    ? `<nav aria-label="My account"><a href="#account"${view === "services" ? "" : ' aria-current="page"'}>My account</a><a href="#services"${view === "services" ? ' aria-current="page"' : ""}>Services</a></nav>
+       <div class="who"><span>${esc(S.name)}</span><button type="button" data-act="signout">Sign out</button></div>` : "";
+  return `<header class="top"><div class="top-in"><span class="brand"><span class="mark" aria-hidden="true">G</span>Grant <small>My account</small></span>${nav}</div></header>`;
+}
+const note = (n) => n ? `<div class="notice ${n.kind}" role="status"><span>${esc(n.text)}</span>${n.close ? '<button type="button" data-act="dismiss">Close</button>' : ""}</div>` : "";
+
+// One component for every new password: the rules tick off while typing and Save waits for all of them.
+function passwordFields(withCurrent) {
+  return `${withCurrent ? '<div class="field"><label for="current">Current password</label><input id="current" type="password" autocomplete="current-password"></div>' : ""}
+    <div class="field"><label for="pw">New password</label><div class="pwrow"><input id="pw" type="password" autocomplete="new-password" aria-describedby="rules"><button type="button" class="btn quiet" id="show" aria-pressed="false">Show</button></div></div>
+    <div class="field"><label for="pw2">Type it again</label><input id="pw2" type="password" autocomplete="new-password"></div>
+    <ul class="rules" id="rules" aria-live="polite"></ul>
+    <p class="hint">Common passwords and ones you used before are checked when you save.</p>`;
+}
+function bindPassword(withCurrent, onSave) {
+  const pw = $("#pw"), pw2 = $("#pw2"), current = $("#current"), save = $("#save");
+  const update = () => {
+    const p = pw.value, length = p.length;
+    const rules = [
+      ["At least " + MINIMUM + " characters", length ? (length >= MINIMUM ? "ok" : "bad") : "wait"],
+      ["No more than 64 characters", length ? (length <= 64 ? "ok" : "bad") : "wait"]
+    ];
+    if (withCurrent) rules.push(["Different from your current password", length && current.value ? (p !== current.value ? "ok" : "bad") : "wait"]);
+    rules.push(["Both entries match", pw2.value ? (pw2.value === p ? "ok" : "bad") : "wait"]);
+    $("#rules").innerHTML = rules.map(([text, state]) =>
+      `<li class="${state}">${ICON[state]}<span>${esc(text)}<span class="sr">${state === "ok" ? ": done" : state === "bad" ? ": not yet" : ""}</span></span></li>`).join("");
+    save.disabled = !rules.every(([, state]) => state === "ok");
+  };
+  [pw, pw2, current].forEach((input) => input && input.addEventListener("input", update));
+  $("#show").addEventListener("click", (event) => {
+    const reveal = pw.type === "password";
+    pw.type = pw2.type = reveal ? "text" : "password";
+    event.currentTarget.textContent = reveal ? "Hide" : "Show";
+    event.currentTarget.setAttribute("aria-pressed", String(reveal));
+  });
+  save.form.addEventListener("submit", (event) => { event.preventDefault(); if (!save.disabled) onSave(); });
+  update();
+}
+
+const VIEWS = {
+  "mail-welcome": () => `<article class="mail"><dl><dt>From</dt><dd>Grant &lt;accounts@example.org&gt;</dd><dt>To</dt><dd>${esc(S.email)}</dd><dt>Subject</dt><dd><b>Welcome, Dave: choose your password</b></dd></dl>
+    <div class="body"><p class="brand"><span class="mark" aria-hidden="true">G</span>Grant</p><h1>Welcome, Dave</h1>
+      <p>An account has been made for you. Your username is <b class="mono">dave</b>.</p><p>Choose a password to start using it:</p>
+      <p><a class="btn" href="#welcome">Choose your password</a></p>
+      <p class="fine">The link works once, until 8 November 2026 at 16:04 CET. Choosing a password also confirms this email address.</p>
+      <p class="fine">Not expecting this? Ignore this email and nothing happens.</p></div></article>`,
+
+  welcome: () => S.welcomeUsed
+    ? `<div class="col"><section class="panel"><h1 tabindex="-1">This link was already used</h1><p class="lead">Your password is set. Sign in with it, or reset it if you forgot it.</p><a class="btn full" href="#signin">Sign in</a></section></div>`
+    : `<div class="col"><form class="panel" novalidate><div><h1 tabindex="-1">Welcome, Dave</h1><p class="lead">Choose a password for your account. You sign in with the username <b class="mono">dave</b>.</p></div>
+        ${passwordFields(false)}<button class="btn full" id="save" disabled>Save password</button>
+        <p class="hint">Saving also confirms ${esc(S.email)} as your email address and signs you in.</p></form></div>`,
+
+  signin: () => `<div class="col">${note(S.signInNote)}<form class="panel" id="signin" novalidate><h1 tabindex="-1">Sign in</h1>
+      <div class="field"><label for="username">Username</label><input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" value="Dave"></div>
+      <div class="field"><div class="row" style="justify-content: space-between"><label for="password">Password</label><a href="#forgot">Forgot password?</a></div><input id="password" type="password" autocomplete="current-password"></div>
+      <p class="err" id="signin-error" aria-live="polite"></p><button class="btn full">Sign in</button></form>
+      <p class="hint">New here? Your welcome email has the link to choose your first password.</p></div>`,
+
+  forgot: () => S.forgotSent
+    ? `<div class="col"><section class="panel" role="status"><h1 tabindex="-1">Check your email</h1><p>If this account has a confirmed email address, we've sent a link to it. The link works once.</p>
+        <p class="lead">Never set a password? Ask whoever manages your account to send you a welcome email.</p><a class="btn ghost full" href="#signin">Back to sign in</a></section></div>`
+    : `<div class="col"><form class="panel" id="forgot" novalidate><div><h1 tabindex="-1">Forgot your password?</h1><p class="lead">Enter your username. We'll email a link to choose a new password.</p></div>
+        <div class="field"><label for="forgot-user">Username</label><input id="forgot-user" autocomplete="username" autocapitalize="none" spellcheck="false"></div>
+        <button class="btn full" id="forgot-send" disabled>Send link</button><p class="row" style="justify-content: center; margin: 0"><a href="#signin">Back to sign in</a></p></form></div>`,
+
+  "mail-reset": () => `<article class="mail"><dl><dt>From</dt><dd>Grant &lt;accounts@example.org&gt;</dd><dt>To</dt><dd>${esc(S.email)}</dd><dt>Subject</dt><dd><b>Reset your Grant password</b></dd></dl>
+    <div class="body"><p class="brand"><span class="mark" aria-hidden="true">G</span>Grant</p><h1>Reset your password</h1>
+      <p>Someone asked to reset the password for <b class="mono">dave</b>. To choose a new one, open this link:</p>
+      <p><a class="btn" href="#reset">Choose a new password</a></p>
+      <p class="fine">The link works once and expires in 30 minutes. Opening it doesn't change your password.</p>
+      <p class="fine">Didn't ask for this? Ignore this email; your password stays the same.</p></div></article>`,
+
+  reset: () => !S.resetReady
+    ? `<div class="col"><section class="panel"><h1 tabindex="-1">This link is no longer valid</h1><p class="lead">Ask for a new one from the sign-in page.</p><a class="btn full" href="#forgot">Forgot password</a></section></div>`
+    : `<div class="col"><form class="panel" novalidate><div><h1 tabindex="-1">Choose a new password</h1><p class="lead">For the username <b class="mono">dave</b>.</p></div>
+        ${passwordFields(false)}<button class="btn full" id="save" disabled>Save new password</button></form></div>`,
+
+  account: () => {
+    const pending = Object.entries(S.roles).filter(([, s]) => s !== "available");
+    const rows = SERVICES.flatMap((svc) => svc.roles.filter((r) => S.roles[r.id] !== "available").map((r) =>
+      `<tr><td><a href="#services">${esc(svc.name)}</a></td><td>${esc(r.name)}</td><td>${S.roles[r.id] === "active" ? '<span class="badge good">Active</span>' : '<span class="badge warn">Waiting for approval</span>'}</td></tr>`)).join("");
+    const nameField = S.editingName
+      ? `<form class="row" id="name-form"><label class="sr" for="name">Name</label><input id="name" value="${esc(S.name)}" style="flex: 1; min-width: 160px"><button class="btn small">Save</button><button type="button" class="btn small quiet" data-act="cancel-name">Cancel</button></form>`
+      : `<div class="v"><span>${esc(S.name)}</span><button type="button" class="btn small ghost" data-act="edit-name">Edit</button></div>`;
+    const emailState = S.confirmed ? '<span class="badge good">Confirmed</span>' : '<span class="badge warn">Not confirmed</span>';
+    const confirmAction = !S.confirmed ? (S.verifySent
+      ? `<p class="hint">We sent a link to ${esc(S.email)}. Open it to confirm the address.</p>`
+      : `<p class="hint">Confirm it so you can reset a forgotten password yourself. <button type="button" class="btn small ghost" data-act="verify">Send confirmation link</button></p>`) : "";
+    const changing = S.change ? `<p class="hint">Changing to ${esc(S.change.to)}. <a href="#email">Finish the change</a></p>` : "";
+    return `<div class="col wide">${note(S.accountNote)}
+      <div><h1 tabindex="-1">${esc(S.name)}</h1><p class="sub"><span class="mono">${esc(S.username)}</span> · ${esc(S.email)}</p></div>
+      <div class="grid">
+        <section class="panel"><h2>Profile</h2><div class="kv">
+          <div><div class="k">Name</div>${nameField}</div>
+          <div><div class="k">Username</div><div><span class="mono">${esc(S.username)}</span> <span class="hint">· you sign in with this; it doesn't change</span></div></div>
+          <div><div class="k">Email address</div><div class="v"><span class="row" style="gap: 8px">${esc(S.email)} ${emailState}</span><a class="btn small ghost" href="#email">Change</a></div>${confirmAction}${changing}</div>
+        </div></section>
+        <section class="panel" style="display: grid; align-content: space-between; gap: 18px"><div><h2>Password</h2><p class="hint" style="font-size: 15px">You use it everywhere you sign in as <span class="mono">${esc(S.username)}</span>.</p></div>
+          <div><a class="btn" href="#password">Change password</a></div></section>
+        <section class="panel span"><div class="head" style="margin-bottom: 6px"><h2 style="margin: 0">Your access</h2><a href="#services">Ask for more in Services</a></div>
+          ${pending.length ? `<div class="tablebox"><table><thead><tr><th scope="col">Service</th><th scope="col">Role</th><th scope="col">Status</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="hint">Nothing yet. Ask for access in Services.</p>'}</section>
+      </div></div>`;
+  },
+
+  services: () => `<div class="col wide"><div><h1 tabindex="-1">Services</h1><p class="sub">Ask for the access you need. Someone who manages the service decides, and you get it within a minute.</p></div>
+    ${SERVICES.map((svc) => `<section class="panel svc"><div class="svc-head"><div><h2>${esc(svc.name)}</h2><p class="sub">${esc(svc.about)}</p></div><a class="btn small ghost" href="${esc(svc.url)}">Open ${esc(svc.name)}</a></div>
+      <ul class="roles">${svc.roles.map((r) => `<li><div><div class="name">${esc(r.name)}</div><div class="hint">${esc(r.about)}</div></div>
+        ${S.roles[r.id] === "active" ? '<span class="badge good">You have this</span>'
+          : S.roles[r.id] === "pending" ? `<span class="row"><span class="badge warn">Waiting for approval</span><button type="button" class="btn small quiet" data-act="cancel" data-role="${r.id}">Cancel request</button></span>`
+          : `<button type="button" class="btn small" data-act="request" data-role="${r.id}">Request</button>`}</li>`).join("")}</ul></section>`).join("")}</div>`,
+
+  password: () => S.passwordChanged
+    ? `<div class="col"><a class="back" href="#account">← My account</a><section class="panel" role="status"><div class="done-mark" aria-hidden="true">${ICON.ok}</div><h1 class="center" tabindex="-1">Password changed</h1>
+        <p class="lead center">Use the new password from now on, everywhere you sign in as <span class="mono">dave</span>.</p><a class="btn full" href="#account">Back to My account</a></section></div>`
+    : `<div class="col"><a class="back" href="#account">← My account</a><form class="panel" novalidate><h1 tabindex="-1">Change password</h1>
+        ${passwordFields(true)}<p class="err" id="pw-error" aria-live="polite"></p><button class="btn full" id="save" disabled>Save new password</button></form></div>`,
+
+  email: () => {
+    if (S.emailSaved) return `<div class="col mid"><a class="back" href="#account">← My account</a><section class="panel" role="status"><div class="done-mark" aria-hidden="true">${ICON.ok}</div>
+      <h1 class="center" tabindex="-1">Email address changed</h1><p class="lead center">You now use ${esc(S.emailSaved)}. We told both addresses, and signed you out of Grant in your other browsers.</p><a class="btn full" href="#account">Back to My account</a></section></div>`;
+    if (!S.change) return `<div class="col mid"><a class="back" href="#account">← My account</a><form class="panel" id="change" novalidate>
+      <div><h1 tabindex="-1">Change email address</h1><p class="lead">Your address now is ${esc(S.email)}.</p></div>
+      <div class="field"><label for="new-email">New email address</label><input id="new-email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="name@example.org" aria-describedby="new-email-error"><p class="err" id="new-email-error" aria-live="polite"></p></div>
+      <div class="field"><label for="change-pw">Current password</label><input id="change-pw" type="password" autocomplete="current-password"></div>
+      <p class="hint">We'll email a link to the new address and one to your current address. The change only happens once both agree.</p>
+      <div class="row"><button class="btn" id="change-send" disabled>Send links</button><a class="btn quiet" href="#account">Cancel</a></div></form>
+      <p class="hint">Lost access to ${esc(S.email)}? Ask whoever manages your account to change it for you.</p></div>`;
+    const c = S.change;
+    const step = (done, n, title, doneText, waitText, resend) => `<li><span class="dot ${done ? "done" : "now"}" aria-hidden="true">${done ? ICON.ok : n}</span><div><div class="t">${title}</div>
+      <div class="d">${done ? doneText : waitText}</div>${!done && resend ? `<button type="button" class="btn small ghost" style="margin-top: 8px" data-act="resend">Send it again</button>` : ""}</div></li>`;
+    return `<div class="col mid"><a class="back" href="#account">← My account</a>${note(c.error)}<section class="panel">
+      <h1 tabindex="-1">Change email address</h1><p class="lead">From ${esc(S.email)} to <b>${esc(c.to)}</b>. Until you save, ${esc(S.email)} stays in use.</p>
+      <ol class="steps">
+        ${step(c.newConfirmed, 1, "Confirm the new address", `Done: you opened the link sent to ${esc(c.to)}.`, `Open the link we sent to ${esc(c.to)}.`, true)}
+        ${step(c.oldApproved, 2, "Approve from your current address", `Done: ${esc(S.email)} approved the change.`, `We sent a link to ${esc(S.email)}. Open it to approve, or to cancel if this wasn't you.`, true)}
+        <li><span class="dot later" aria-hidden="true">3</span><div><div class="t">Save the change</div><div class="d">Once both addresses agree. You'll be signed out of Grant in your other browsers.</div></div></li>
+      </ol>
+      <div class="row" style="margin-top: 24px"><button type="button" class="btn" data-act="save-email"${c.newConfirmed && c.oldApproved ? "" : " disabled"}>Save change</button><button type="button" class="btn quiet" data-act="cancel-email">Cancel change</button></div>
+    </section></div>`;
+  }
+};
+
+const BIND = {
+  welcome: () => !S.welcomeUsed && bindPassword(false, () => {
+    S.hasPassword = true; S.welcomeUsed = true; S.signedIn = true;
+    if (S.taken === S.email) {
+      S.accountNote = { kind: "info", close: true, text: `Your password is saved. ${S.email} already belongs to another account, so it stays unconfirmed. Ask whoever manages your account to fix it.` };
+    } else {
+      S.confirmed = true;
+      S.accountNote = { kind: "good", close: true, text: `Your password is saved and ${S.email} is confirmed. Welcome aboard.` };
+    }
+    go("account");
+  }),
+  reset: () => S.resetReady && bindPassword(false, () => {
+    S.hasPassword = true; S.resetReady = false; S.signedIn = false;
+    S.signInNote = { kind: "good", text: "Your password has been reset. Sign in with your new password." };
+    go("signin");
+  }),
+  password: () => !S.passwordChanged && bindPassword(true, () => { S.passwordChanged = true; render(); }),
+  signin: () => $("#signin").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const username = $("#username").value.trim().toLowerCase(), password = $("#password").value;
+    if (!username || !password) { $("#signin-error").textContent = "Enter your username and password."; return; }
+    if (username !== S.username || !S.hasPassword) {
+      $("#signin-error").textContent = "The username or password was not accepted." + (S.hasPassword ? "" : " New here? Use the link in your welcome email.");
+      return;
+    }
+    S.signedIn = true; S.signInNote = null; go("account");
+  }),
+  forgot: () => {
+    if (S.forgotSent) return;
+    const input = $("#forgot-user"), send = $("#forgot-send");
+    input.addEventListener("input", () => { send.disabled = !input.value.trim(); });
+    $("#forgot").addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (!input.value.trim()) return;
+      S.forgotSent = true; S.forgotAsked = true;
+      // Only a confirmed address gets mail, and the page says the same either way.
+      S.resetReady = input.value.trim().toLowerCase() === S.username && S.confirmed;
+      render();
+    });
+  },
+  account: () => {
+    const form = $("#name-form");
+    if (form) {
+      $("#name").focus();
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const value = $("#name").value.trim();
+        if (value) S.name = value;
+        S.editingName = false; render(); toast("Name saved.");
+      });
+    }
+  },
+  email: () => {
+    const form = $("#change");
+    if (!form) return;
+    const email = $("#new-email"), password = $("#change-pw"), send = $("#change-send"), error = $("#new-email-error");
+    const check = () => {
+      const value = email.value.trim();
+      let problem = "";
+      if (value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) problem = "Enter a whole address, like dave@example.org.";
+      else if (value.toLowerCase() === S.email.toLowerCase()) problem = "That is already your address.";
+      error.textContent = problem;
+      send.disabled = !value || !!problem || !password.value;
+    };
+    email.addEventListener("input", check);
+    password.addEventListener("input", check);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (send.disabled) return;
+      S.change = { to: email.value.trim(), newConfirmed: false, oldApproved: false, error: null };
+      render(); toast("We sent a link to each address.");
+    });
+  }
+};
+
+function render() {
+  const known = Object.prototype.hasOwnProperty.call(VIEWS, location.hash.slice(1));
+  view = known ? location.hash.slice(1) : "mail-welcome";
+  if (SIGNED_IN.includes(view) && !S.signedIn) {
+    S.signInNote = { kind: "info", text: "Sign in to see My account." };
+    view = "signin";
+  }
+  $("#app").innerHTML = topBar() + `<main>${VIEWS[view]()}</main>`;
+  if (BIND[view]) BIND[view]();
+  const heading = document.querySelector("main h1[tabindex]");
+  if (heading && !document.querySelector("main #name")) heading.focus({ preventScroll: true });
+}
+
+function leaving(next) {
+  if (next !== "password") S.passwordChanged = false;
+  if (next !== "email") S.emailSaved = null;
+  if (next !== "forgot") S.forgotSent = false;
+}
+window.addEventListener("hashchange", () => { leaving(location.hash.slice(1)); render(); window.scrollTo(0, 0); });
+
+document.addEventListener("click", (event) => {
+  const act = event.target.closest("[data-act]");
+  if (act) {
+    const a = act.dataset.act, role = act.dataset.role;
+    if (a === "signout") { S.signedIn = false; S.signInNote = { kind: "info", text: "You're signed out." }; go("signin"); }
+    if (a === "dismiss") { S.accountNote = null; render(); }
+    if (a === "edit-name") { S.editingName = true; render(); }
+    if (a === "cancel-name") { S.editingName = false; render(); }
+    if (a === "verify") { S.verifySent = true; render(); toast(`We sent a confirmation link to ${S.email}.`); }
+    if (a === "request") { S.roles[role] = "pending"; render(); toast("Request sent to the people who manage this service."); }
+    if (a === "cancel") { S.roles[role] = "available"; render(); toast("Request cancelled."); }
+    if (a === "resend") toast("Sent again.");
+    if (a === "cancel-email") { S.change = null; render(); toast("Email change cancelled. Nothing changed."); }
+    if (a === "save-email") {
+      const c = S.change;
+      if (S.taken && S.taken.toLowerCase() === c.to.toLowerCase()) {
+        c.error = { kind: "bad", text: "This email address already belongs to another account. Use a different address, or ask your Grant administrator." };
+        render(); return;
+      }
+      S.email = c.to; S.confirmed = true; S.emailSaved = c.to; S.change = null; render();
+    }
+    return;
+  }
+  const sim = event.target.closest("[data-sim]");
+  if (sim) simulate(sim.dataset.sim);
+  const theme = event.target.closest("[data-theme-pick]");
+  if (theme) {
+    const pick = theme.dataset.themePick;
+    if (pick === "auto") document.documentElement.removeAttribute("data-theme"); else document.documentElement.setAttribute("data-theme", pick);
+    document.querySelectorAll("[data-theme-pick]").forEach((b) => b.setAttribute("aria-pressed", String(b === theme)));
+  }
+});
+
+// The panel plays everyone outside the page: Dave's mailboxes, a manager, another person, the clock.
+function simulate(k) {
+  const c = S.change;
+  if (k === "hide") { $("#mock").hidden = true; $("#mock-open").hidden = false; return; }
+  if (k === "show") { $("#mock").hidden = false; $("#mock-open").hidden = true; return; }
+  if (k === "reset") { S = initial(); go("mail-welcome"); toast("Back to a new Dave, before his first password."); return; }
+  if (k === "welcome") { S = initial(); go("mail-welcome"); return; }
+  if (k === "skip") { Object.assign(S, { signedIn: true, hasPassword: true, welcomeUsed: true, confirmed: S.taken !== S.email, accountNote: null }); go("account"); return; }
+  if (k === "new" || k === "old" || k === "taken") {
+    if (!c) { toast("Start an email change first: My account, then Change next to the address."); return; }
+    if (k === "new") { if (c.newConfirmed) return toast("The new address already confirmed."); c.newConfirmed = true; toast(`Opened the link at ${c.to}.`); }
+    if (k === "old") { if (c.oldApproved) return toast("The original address already approved."); c.oldApproved = true; toast(`${S.email} approved the change.`); }
+    if (k === "taken") { S.taken = c.to; toast(`Another account confirmed ${c.to}. Saving the change will be refused.`); }
+    if (view === "email") render(); else go("email");
+    return;
+  }
+  if (k === "approve") {
+    const id = Object.keys(S.roles).find((r) => S.roles[r] === "pending");
+    if (!id) return toast("No request is waiting. Ask for something in Services first.");
+    S.roles[id] = "active";
+    const role = SERVICES.flatMap((s) => s.roles).find((r) => r.id === id);
+    toast(`Approved: Dave now has ${role.name}.`);
+    if (SIGNED_IN.includes(view)) render();
+    return;
+  }
+  if (k === "resetmail") {
+    if (!S.resetReady) return toast(S.forgotAsked ? "No email went out: dave has no confirmed address. The page said the same anyway." : "Ask for a link first: Sign in, then Forgot password.");
+    go("mail-reset");
+    return;
+  }
+  if (k === "expire") {
+    if (!S.signedIn) return toast("Dave isn't signed in.");
+    S.signedIn = false; S.signInNote = { kind: "info", text: "Your session expired. Sign in again." }; go("signin");
+  }
+}
+
+render();
+</script>

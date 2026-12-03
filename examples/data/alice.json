@@ -1,0 +1,7 @@
+{
+  "type": "user",
+  "username": "alice",
+  "display_name": "Alice",
+  "email": "alice@example.test",
+  "send_password_link": true
+}

@@ -1,0 +1,105 @@
+# The demo: Grant and everything it needs on your machine, with disposable
+# passwords and no TLS. https://kabsdk.github.io/grant/#try walks through it.
+#
+# From the checkout root: docker compose -f examples/compose.yaml up -d --build
+name: grant-dev
+
+services:
+  # Holds Grant's users, access rules and history.
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: grant_dev
+      POSTGRES_USER: grant_dev
+      POSTGRES_PASSWORD: grant_dev_only
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: pg_isready -U grant_dev -d grant_dev
+      interval: 2s
+      retries: 30
+
+  # The LDAP directory Grant publishes to. start-389ds.sh starts 389 DS, creates
+  # the suffix and prepares it with the script an installation uses.
+  389ds:
+    image: quay.io/389ds/dirsrv:c9s
+    entrypoint: bash /start-389ds.sh
+    environment:
+      DS_DM_PASSWORD: demo-directory-manager
+      DS_MEMORY_PERCENTAGE: "5"
+      LDAP_SOCKET: /data/run/slapd-localhost.socket
+      LDAP_ADMIN_DN: cn=Directory Manager
+      LDAP_SUFFIX: dc=example,dc=test
+      LDAP_BIND_DN: uid=grant,ou=system,dc=example,dc=test
+      LDAP_USERS_BASE_DN: ou=people,dc=example,dc=test
+      LDAP_SERVICE_ACCOUNTS_BASE_DN: ou=services,dc=example,dc=test
+      LDAP_GROUPS_BASE_DN: ou=groups,dc=example,dc=test
+      GRANT_LDAP_PASSWORD: demo-grant-directory-account
+    volumes:
+      - directory:/data
+      - ./start-389ds.sh:/start-389ds.sh:ro
+      - ../scripts/ldap/prepare-389ds.sh:/prepare-389ds.sh:ro
+    healthcheck:
+      test: test -f /tmp/prepared
+      interval: 2s
+      retries: 90
+
+  # Catches Grant's email so you can read it at http://127.0.0.1:8025. It accepts
+  # only @example.test recipients and never forwards anything.
+  mailpit:
+    image: axllent/mailpit:v1.31.4
+    environment:
+      MP_DATABASE: /data/mailpit.db
+      MP_SMTP_RELAY_ALL: "false"
+    command: --smtp-allowed-recipients=^[^@]+@example[.]test$$
+    ports:
+      - 127.0.0.1:8025:8025
+    volumes:
+      - mail:/data
+
+  # Grant itself, built from this checkout: management on 8080, My account on 8081.
+  grant:
+    image: grant:development
+    build: ..
+    environment: &grant-environment
+      GRANT_DATABASE_URL: postgres://grant_dev:grant_dev_only@postgres:5432/grant_dev?sslmode=disable
+      GRANT_LDAP_PASSWORD: demo-grant-directory-account
+      GRANT_ADMIN_PASSWORD: grant-admin-dev-only
+      GRANT_SERVICE_ACCOUNT_ENCRYPTION_KEY: ysVZWALUWM8f0VD/VXxsry0VmmIPs+4v5Aze1Bkm9Us=
+    volumes:
+      - ./grant.yaml:/etc/grant/grant.yaml:ro
+    ports:
+      - 127.0.0.1:8080:8080
+      - 127.0.0.1:8081:8081
+    healthcheck:
+      test: curl --fail --silent http://127.0.0.1:8080/api/v1/health
+      interval: 5s
+      start_period: 10s
+      retries: 12
+    depends_on:
+      postgres:
+        condition: service_healthy
+      389ds:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+
+  # Creates Alice, Dave and Chat in an empty Grant, then exits. To start without
+  # them, name the service you want: up -d --build grant
+  seed:
+    image: grant:development
+    pull_policy: never
+    entrypoint: sh /seed.sh
+    environment: *grant-environment
+    volumes:
+      - ./grant.yaml:/etc/grant/grant.yaml:ro
+      - ./seed.sh:/seed.sh:ro
+      - ./data:/data:ro
+    depends_on:
+      grant:
+        condition: service_healthy
+
+volumes:
+  postgres:
+  directory:
+  mail:

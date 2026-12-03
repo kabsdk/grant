@@ -1,0 +1,6 @@
+{
+  "type": "role",
+  "name": "r_chat_user",
+  "domain": "chat",
+  "display_name": "Chat user"
+}

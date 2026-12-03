@@ -1,0 +1,30 @@
+{{define "group_detail"}}{{template "head" .}}
+{{$g := .Data.Group}}{{$base := printf "/groups/%s" $g.ID}}{{$active := eq $g.Status "active"}}
+<div class="actions">
+  <div style="flex:1"><h1 style="margin-bottom:.25rem">{{$g.DisplayName}}</h1><code>{{$g.Name}}</code> {{template "status" $g.Status}}{{if or $g.Builtin $g.Protected}} {{template "builtin"}}{{end}}</div>
+  {{if and $active $g.Requestable (not $g.Builtin)}}<a class="button secondary" href="/requests/new?type=group&amp;name={{urlquery $g.Name}}">Request</a>{{end}}
+  {{if and .Can.manage_catalog (ne $g.Status "retired") (not $g.Builtin) (not $g.Protected)}}<a class="button" href="{{$base}}/edit">Edit</a>{{end}}
+</div>
+<p>{{$g.Description}}</p>
+<p><strong>Domain:</strong> <code>{{displayPath $g.Domain}}</code> · <strong>GID:</strong> <code>{{$g.GIDNumber}}</code> · <strong>LDAP:</strong> <code>cn={{$g.Name}}</code></p>
+{{if $g.Builtin}}<section><h2>Everyone's group</h2><p>Every user has <code>{{$g.Name}}</code> automatically, through <code>r_iam_user</code>. It is everyone's primary Linux group and the login gate. It can't be changed.</p></section>
+{{else if $g.Protected}}<section><h2>Directory readers</h2><p>Members may read users and groups in the directory: names, numbers, email addresses and memberships, never passwords. A sign-in service that looks people up needs this. Grant is the only one that writes to the directory, so there is no writer or administrator group.</p><p class="muted-text">Add only the people and service accounts that need it. Its name, domain and settings can't be changed. The directory's access rule for it is installed with the directory; see Running Grant.</p></section>
+{{else}}{{template "settings" $g}}
+<p><strong>Self-service password reset:</strong> {{if $g.SelfServicePasswordReset}}allowed for members.{{else}}off for members. Forgot password sends them no link and Grant emails them no reset link; an administrator makes them a reset link instead. This counts for everyone who has <code>{{$g.Name}}</code> in LDAP: directly, through an including group, or through a role{{if not $active}}, once the group is active again{{end}}.{{end}}{{if not $.IsAdmin}} <span class="muted-text">Only root owners change this.</span>{{end}}</p>
+{{if .Can.manage_catalog}}{{template "lifecycle" (lifecycle $base $g.Status $g.Revision $.CSRF)}}{{end}}{{end}}
+
+{{if not $g.Builtin}}<section><h2>Members</h2>
+  {{if .Data.DirectUsers}}<table>{{range .Data.DirectUsers}}<tr><td><a href="/users/{{.OtherID}}"><code>{{.OtherName}}</code></a></td>{{if $.Can.manage_members}}<td><form method="post" action="{{$base}}/memberships/{{.OtherName}}/remove">{{template "csrf" $}}<button class="danger">Remove</button></form></td>{{end}}</tr>{{end}}</table>{{else}}{{template "empty" .}}{{end}}
+  {{if and .Can.manage_members $active}}{{if $g.DirectAdd}}<form class="inline" method="post" action="{{$base}}/memberships/add">{{template "csrf" $}}<div><label for="username">Username</label><input id="username" name="username" required autocomplete="off"></div><button>Add member</button></form>{{else}}<p class="muted-text">Members only come through approved requests.</p>{{end}}{{end}}
+</section>{{end}}
+
+<section><h2>Includes</h2><p class="muted-text">Members of <code>{{$g.Name}}</code> also get these groups.</p>
+  {{if .Data.GrantedGroups}}<table>{{range .Data.GrantedGroups}}<tr><td><a href="/groups/{{.GrantedID}}"><code>{{.GrantedName}}</code></a></td>{{if $.Can.manage_catalog}}<td><form method="post" action="{{$base}}/granted-groups/{{.GrantedName}}/remove">{{template "csrf" $}}<button class="danger">Remove</button></form></td>{{end}}</tr>{{end}}</table>{{else}}{{template "empty" .}}{{end}}
+  {{if and .Can.manage_catalog $active (not $g.Builtin)}}<form class="inline" method="post" action="{{$base}}/granted-groups/add">{{template "csrf" $}}<div><label for="granted_group_name">Group</label><input id="granted_group_name" name="granted_group_name" placeholder="g_kubernetes_reader" required autocomplete="off"></div><button>Include</button></form>{{end}}
+</section>
+
+<section><h2>Given by</h2><p class="muted-text">Groups and roles that give <code>{{$g.Name}}</code> to their members.</p>
+  {{if .Data.GivenBy}}<ul class="compact-list">{{range .Data.GivenBy}}<li><a href="/{{kindPath .SourceName}}/{{.SourceID}}"><code>{{.SourceName}}</code></a></li>{{end}}</ul>{{else}}{{template "empty" .}}{{end}}
+</section>
+{{if .Data.History.FullURL}}{{template "history_section" .Data.History}}{{end}}
+{{template "foot" .}}{{end}}
