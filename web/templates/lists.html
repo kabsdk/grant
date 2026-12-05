@@ -1,0 +1,82 @@
+{{/* The lists in the top bar. The filters are a form that works as links; the page script fetches the page as
+   you type and swaps the parts marked data-live-part. Lists of things in domains show the domains as a tree. */}}
+
+{{define "searchfield"}}<span class="sf">{{icon "search"}}<input type="search" name="q" value="{{.Value}}" placeholder="{{.Label}}" aria-label="{{.Label}}" autocomplete="off"></span>{{end}}
+{{define "statusseg"}}<span class="seg" role="group" aria-label="Status" id="status-seg" data-live-part>{{range .}}<a href="{{.URL}}"{{if .On}} aria-current="true"{{end}}>{{.Label}}{{if .Value}} <span class="c">{{.Count}}</span>{{end}}</a>{{end}}</span>{{end}}
+{{define "foldall"}}<button class="small ghost js-only" type="button" data-fold-all="open">Expand all</button><button class="small ghost js-only" type="button" data-fold-all="close">Collapse all</button>{{end}}
+{{define "requestsfilter"}}<select name="requests" aria-label="Requests"><option value="">Any setting</option><option value="yes"{{if eq . "yes"}} selected{{end}}>Requestable</option><option value="no"{{if eq . "no"}} selected{{end}}>Not requestable</option><option value="limited"{{if eq . "limited"}} selected{{end}}>Time limited</option></select>{{end}}
+{{define "pager"}}{{if .Total}}<div class="pager"><span>{{.From}}–{{.To}} of {{.Total}}</span>{{if .PrevURL}}<a class="button small" href="{{.PrevURL}}">{{icon "left"}}Previous</a>{{else}}<span class="button small" aria-disabled="true">{{icon "left"}}Previous</span>{{end}}{{if .NextURL}}<a class="button small" href="{{.NextURL}}">Next{{icon "chev"}}</a>{{else}}<span class="button small" aria-disabled="true">Next{{icon "chev"}}</span>{{end}}</div>{{end}}{{end}}
+{{define "none"}}<span class="muted">—</span>{{end}}
+
+{{/* A domain row of a tree; .Domain is the domain. */}}
+{{define "domrow"}}<tr class="dom{{if .Top}} top{{end}}{{if .Folded}} folded{{end}}" data-p="{{.Parent}}"><td colspan="{{.Cols}}" class="tc" style="--d:{{.Depth}}"><span class="tcell"><span class="ind"></span>{{if .HasKids}}<button type="button" class="twist" data-k="{{.Key}}" aria-expanded="{{.Open}}" aria-label="Show or hide {{.Domain.DisplayName}}">{{icon "chev"}}</button>{{else}}<span class="twist leaf"></span>{{end}}<span class="tn"><a class="dname" href="/domains/{{.Domain.ID}}" title="{{displayPath .Domain.Path}}">{{.Domain.DisplayName}}</a>{{template "pill" .Domain.Status}}<span class="meta">{{.Summary}}</span></span></span></td></tr>{{end}}
+{{define "leaf"}}<td class="tc" style="--d:{{.Depth}}"><span class="tcell"><span class="ind"></span><span class="twist leaf"></span><span class="tn">{{end}}
+
+{{define "people"}}{{template "head" .}}{{$d := .Data}}
+<div class="tb"><div class="tb-t"><h1>People</h1><span class="tb-n" id="count" data-live-part>{{$d.Total}}</span></div>
+<form class="tb-tools" method="get" action="/people" data-live role="search">{{template "searchfield" (dict "Value" $d.Query "Label" "Find a person")}}<input type="hidden" name="status" value="{{$d.Status}}">{{template "statusseg" $d.Statuses}}<label class="check"><input type="checkbox" name="owners" value="1"{{if $d.Owners}} checked{{end}}>Domain owners</label></form>
+<span class="grow"></span>{{if .Anywhere.manage_users}}<div class="tb-right"><a class="button primary" href="/users/new?kind=person">{{icon "plus"}}Add person</a></div>{{end}}</div>
+<div class="panel" id="lt" data-live-part>{{if $d.Rows}}<table class="fixed"><thead><tr><th style="width:28%">Name</th><th{{if $d.Emails}} style="width:20%"{{end}}>Username</th>{{if $d.Emails}}<th>Email</th>{{end}}<th class="num" style="width:110px">Groups</th></tr></thead><tbody>
+{{range $d.Rows}}<tr class="link" data-href="/users/{{.Username}}"><td class="cut"><span class="tcell"><a class="nm" href="/users/{{.Username}}">{{.DisplayName}}</a>{{template "pill" .Status}}</span></td><td class="cut muted">{{.Username}}</td>{{if $d.Emails}}<td class="cut">{{if .Email}}{{.Email}}{{else}}{{template "none"}}{{end}}</td>{{end}}<td class="num">{{.Groups}}</td></tr>
+{{end}}</tbody></table>{{template "pager" $d.Pager}}{{else}}<p class="empty">{{if $d.Query}}Nobody matches “{{$d.Query}}”.{{else if $d.Owners}}Nobody owns a domain{{if $d.Status}} and is {{$d.Status}}{{end}}.{{else if $d.Status}}Nobody is {{$d.Status}}.{{else}}Nobody yet.{{end}}</p>{{end}}</div>
+{{template "foot" .}}{{end}}
+
+{{define "service_accounts"}}{{template "head" .}}{{$d := .Data}}
+<div class="tb"><div class="tb-t"><h1>Service accounts</h1><span class="tb-n" id="count" data-live-part>{{$d.Count}}</span></div>
+<form class="tb-tools" method="get" action="/service-accounts" data-live role="search">{{template "searchfield" (dict "Value" $d.Query "Label" "Find a service account")}}<input type="hidden" name="status" value="{{$d.Status}}">{{template "statusseg" $d.Statuses}}</form>
+<span class="grow"></span><div class="tb-right">{{template "foldall"}}{{if .Anywhere.manage_users}}<a class="button primary" href="/users/new?kind=service">{{icon "plus"}}Create service account</a>{{end}}</div></div>
+<div class="panel" id="lt" data-live-part><table class="fixed tree bydom"{{if $d.Query}} data-filtering{{end}}><thead><tr><th style="width:clamp(320px,40%,520px)">Username</th><th>Name</th><th class="num" style="width:110px">Groups</th></tr></thead><tbody>
+{{range $d.Rows}}{{if .Domain}}{{template "domrow" (dict "Top" .Top "Folded" .Folded "Parent" .Parent "Cols" 3 "Depth" .Depth "HasKids" .HasKids "Key" .Key "Open" .Open "Domain" .Domain "Summary" .Summary)}}
+{{else}}<tr class="link{{if .Folded}} folded{{end}}" data-p="{{.Parent}}" data-href="/users/{{.Item.Username}}">{{template "leaf" .}}<a class="nm" href="/users/{{.Item.Username}}">{{wbr .Item.Username}}</a>{{template "pill" .Item.Status}}</span></span></td><td class="dsp">{{if ne .Item.DisplayName .Item.Username}}{{.Item.DisplayName}}{{end}}</td><td class="num">{{.Item.Groups}}</td></tr>
+{{end}}{{else}}<tr><td colspan="3" class="muted">{{$d.Empty}}</td></tr>{{end}}</tbody></table></div>
+{{template "foot" .}}{{end}}
+
+{{define "catalogrow"}}<tr class="link{{if .Folded}} folded{{end}}" data-p="{{.Parent}}" data-href="/{{.Path}}/{{.Item.Name}}">{{template "leaf" .}}<a class="nm" href="/{{.Path}}/{{.Item.Name}}">{{wbr .Item.Name}}</a>{{if .Item.Builtin}}{{template "builtin"}}{{end}}{{template "pill" .Item.Status}}</span></span></td><td class="dsp">{{.Item.DisplayName}}</td><td class="num">{{if .Item.Everyone}}Everyone{{else if .Item.Members}}{{.Item.Members}}{{else}}{{template "none"}}{{end}}</td></tr>{{end}}
+
+{{define "groups"}}{{template "head" .}}{{$d := .Data}}
+<div class="tb"><div class="tb-t"><h1>Groups</h1><span class="tb-n" id="count" data-live-part>{{$d.Count}}</span></div>
+<form class="tb-tools" method="get" action="/groups" data-live role="search">{{template "searchfield" (dict "Value" $d.Query "Label" "Filter groups")}}<input type="hidden" name="view" value="{{$d.View}}"><span class="seg" role="group" aria-label="View"><a href="{{withQuery .Path "view" "" "requests" "" "retired" ""}}"{{if not $d.View}} aria-current="true"{{end}}>By domain</a><a href="{{withQuery .Path "view" "inclusion" "requests" "" "retired" ""}}"{{if $d.View}} aria-current="true"{{end}}>By inclusion</a></span>
+{{if not $d.View}}{{template "requestsfilter" $d.Requests}}<label class="check"><input type="checkbox" name="retired" value="1"{{if $d.Retired}} checked{{end}}>Show retired <span class="muted" id="retired-n" data-live-part>{{$d.RetiredCount}}</span></label>{{end}}</form>
+<span class="grow"></span><div class="tb-right">{{template "foldall"}}{{if .Anywhere.manage_catalog}}<a class="button primary" href="/groups/new">{{icon "plus"}}Create group</a>{{end}}</div></div>
+<div class="panel" id="lt" data-live-part>{{if $d.View}}<table class="fixed tree"{{if $d.Query}} data-filtering{{end}}><thead><tr><th style="width:36%">Group or role</th><th>Display name</th><th class="num" style="width:110px">Members</th><th style="width:220px">Domain</th></tr></thead><tbody>
+{{range $d.Give}}{{if .Section}}<tr class="sect"><td colspan="4">{{.Section}}</td></tr>
+{{else}}{{$href := printf "/%s/%s" (or (and .Role "roles") "groups") .Item.Name}}<tr class="link{{if .Folded}} folded{{end}}"{{if .Parent}} data-p="{{.Parent}}"{{end}} data-href="{{$href}}"><td class="tc" style="--d:{{.Depth}}"><span class="tcell"><span class="ind"></span>{{if .Kids}}<button type="button" class="twist" data-k="{{.Key}}" aria-expanded="{{.Open}}" aria-label="Show or hide what {{.Item.Name}} gives">{{icon "chev"}}</button>{{else}}<span class="twist leaf"></span>{{end}}<span class="tn"><a class="nm" href="{{$href}}">{{wbr .Item.Name}}</a>{{if .Role}}<span class="kw">Role</span>{{end}}{{if .Kids}}<span class="kids">{{.Kids}}</span>{{end}}{{template "pill" .Item.Status}}</span></span></td><td class="dsp">{{.Item.DisplayName}}</td><td class="num">{{if .Item.Everyone}}Everyone{{else if .Item.Members}}{{.Item.Members}}{{else}}{{template "none"}}{{end}}</td><td class="cut">{{displayPath .Item.Domain}}</td></tr>
+{{end}}{{else}}<tr><td colspan="4" class="muted">{{$d.Empty}}</td></tr>{{end}}</tbody></table>
+{{else}}<table class="fixed tree bydom"{{if or $d.Query $d.Requests}} data-filtering{{end}}><thead><tr><th style="width:clamp(320px,40%,520px)">Group</th><th>Display name</th><th class="num" style="width:110px">Members</th></tr></thead><tbody>
+{{range $d.Rows}}{{if .Domain}}{{template "domrow" (dict "Top" .Top "Folded" .Folded "Parent" .Parent "Cols" 3 "Depth" .Depth "HasKids" .HasKids "Key" .Key "Open" .Open "Domain" .Domain "Summary" .Summary)}}
+{{else}}{{template "catalogrow" (dict "Folded" .Folded "Parent" .Parent "Depth" .Depth "Item" .Item "Path" "groups")}}
+{{end}}{{else}}<tr><td colspan="3" class="muted">{{$d.Empty}}</td></tr>{{end}}</tbody></table>{{end}}</div>
+{{template "foot" .}}{{end}}
+
+{{define "roles"}}{{template "head" .}}{{$d := .Data}}
+<div class="tb"><div class="tb-t"><h1>Roles</h1><span class="tb-n" id="count" data-live-part>{{$d.Count}}</span></div>
+<form class="tb-tools" method="get" action="/roles" data-live role="search">{{template "searchfield" (dict "Value" $d.Query "Label" "Filter roles")}}{{template "requestsfilter" $d.Requests}}</form>
+<span class="grow"></span><div class="tb-right">{{template "foldall"}}{{if .Anywhere.manage_catalog}}<a class="button primary" href="/roles/new">{{icon "plus"}}Create role</a>{{end}}</div></div>
+<div class="panel" id="lt" data-live-part><table class="fixed tree bydom"{{if or $d.Query $d.Requests}} data-filtering{{end}}><thead><tr><th style="width:clamp(320px,40%,520px)">Role</th><th>Display name</th><th class="num" style="width:110px">Members</th></tr></thead><tbody>
+{{range $d.Rows}}{{if .Domain}}{{template "domrow" (dict "Top" .Top "Folded" .Folded "Parent" .Parent "Cols" 3 "Depth" .Depth "HasKids" .HasKids "Key" .Key "Open" .Open "Domain" .Domain "Summary" .Summary)}}
+{{else}}{{template "catalogrow" (dict "Folded" .Folded "Parent" .Parent "Depth" .Depth "Item" .Item "Path" "roles")}}
+{{end}}{{else}}<tr><td colspan="3" class="muted">{{$d.Empty}}</td></tr>{{end}}</tbody></table></div>
+{{template "foot" .}}{{end}}
+
+{{define "servicetable"}}{{if .Rows}}<table class="fixed"><thead><tr><th style="width:20%">Service</th><th style="width:14%">Name</th><th>Address</th>{{if not .InDomain}}<th style="width:14%">Domain</th>{{end}}<th class="num" style="width:150px">Roles to request</th></tr></thead><tbody>
+{{range .Rows}}<tr class="link" data-href="/services/{{.Name}}"><td class="cut"><span class="tcell"><a class="nm" href="/services/{{.Name}}">{{.DisplayName}}</a>{{if ne .Status "active"}}<span class="pill">Hidden</span>{{end}}</span></td><td class="cut muted">{{.Name}}</td><td class="cut">{{if .URL}}<a class="url" href="{{.URL}}" rel="noopener noreferrer">{{.URL}}</a>{{else}}{{template "none"}}{{end}}</td>{{if not $.InDomain}}<td class="cut">{{displayPath .Domain}}</td>{{end}}<td class="num">{{.Roles}}</td></tr>
+{{end}}</tbody></table>{{else}}<p class="empty">{{.Empty}}</p>{{end}}{{end}}
+
+{{define "services"}}{{template "head" .}}{{$d := .Data}}
+<div class="tb"><div class="tb-t"><h1>Services</h1><span class="tb-n" id="count" data-live-part>{{len $d.Rows}}</span></div>
+<form class="tb-tools" method="get" action="/services" data-live role="search">{{template "searchfield" (dict "Value" $d.Query "Label" "Filter services")}}</form>
+<span class="grow"></span>{{if .Anywhere.manage_catalog}}<div class="tb-right"><a class="button primary" href="/services/new">{{icon "plus"}}Create service</a></div>{{end}}</div>
+<div class="panel" id="lt" data-live-part>{{template "servicetable" (dict "Rows" $d.Rows "Empty" "No service matches." "InDomain" false)}}</div>
+{{template "foot" .}}{{end}}
+
+{{define "domains"}}{{template "head" .}}{{$d := .Data}}
+<div class="tb"><div class="tb-t"><h1>Domains</h1><span class="tb-n" id="count" data-live-part>{{$d.Count}}</span></div>
+<form class="tb-tools" method="get" action="/domains" data-live role="search">{{template "searchfield" (dict "Value" $d.Query "Label" "Filter domains")}}</form>
+<span class="grow"></span><div class="tb-right">{{template "foldall"}}{{if .Anywhere.manage_domains}}<a class="button primary" href="/domains/new">{{icon "plus"}}Create domain</a>{{end}}</div></div>
+<div class="panel" id="lt" data-live-part><table class="fixed tree"{{if $d.Query}} data-filtering{{end}}><thead><tr><th style="width:30%">Domain</th><th style="width:18%">Name</th><th>Owners</th><th class="num" style="width:90px">Groups</th><th class="num" style="width:90px">Roles</th><th class="num" style="width:90px">Services</th><th class="num" style="width:150px">Service accounts</th></tr></thead><tbody>
+{{range $d.Rows}}<tr class="link{{if .Folded}} folded{{end}}" data-p="{{.Parent}}" data-href="/domains/{{.ID}}"><td class="tc" style="--d:{{.Depth}}"><span class="tcell"><span class="ind"></span>{{if .HasKids}}<button type="button" class="twist" data-k="{{.Key}}" aria-expanded="{{.Open}}" aria-label="Show or hide the subdomains of {{.DisplayName}}">{{icon "chev"}}</button>{{else}}<span class="twist leaf"></span>{{end}}<span class="tn"><a class="nm" href="/domains/{{.ID}}">{{.DisplayName}}</a>{{if .Sub}}<span class="kids">{{.Sub}}</span>{{end}}{{template "pill" .Status}}</span></span></td>
+<td class="cut"><code class="muted">{{if .Name}}{{.Name}}{{else}}/{{end}}</code></td>
+<td class="cut">{{if .Owners}}{{range $i, $o := .Owners}}{{if lt $i 2}}{{if $i}}&ensp;{{end}}<a class="nm" href="/users/{{$o}}">{{$o}}</a>{{end}}{{end}}{{if gt (len .Owners) 2}} <span class="muted">+{{add (len .Owners) -2}} more</span>{{end}}{{else if .Through}}<span class="muted">Through {{.Through}}</span>{{else}}{{template "none"}}{{end}}</td>
+<td class="num">{{if .Groups}}{{.Groups}}{{else}}{{template "none"}}{{end}}</td><td class="num">{{if .Roles}}{{.Roles}}{{else}}{{template "none"}}{{end}}</td><td class="num">{{if .Services}}{{.Services}}{{else}}{{template "none"}}{{end}}</td><td class="num">{{if .Accounts}}{{.Accounts}}{{else}}{{template "none"}}{{end}}</td></tr>
+{{else}}<tr><td colspan="7" class="muted">No domain matches.</td></tr>{{end}}</tbody></table></div>
+{{template "foot" .}}{{end}}

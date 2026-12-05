@@ -167,3 +167,119 @@ func TestLDAPDesiredStateListsDirectoryAccounts(t *testing.T) {
 }
 
 func ptr[T any](value T) *T { return &value }
+
+// After an older database is restored, the directory still holds the numbers
+// given out since. The sync moves the counters past those inside the range.
+func TestSyncRaisesTheCountersAboveTheDirectory(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	create := func(username string) int {
+		t.Helper()
+		user, err := f.app.CreateUser(ctx, application.CreateUser{Username: username, DisplayName: username, Email: username + "@example.test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return user.UIDNumber
+	}
+	if uid := create("alice"); uid != 10000 {
+		t.Fatalf("alice: %d", uid)
+	}
+	for _, c := range []struct {
+		uids, gids []int
+		raised     bool
+	}{
+		{[]int{10500, 10200}, []int{20}, true}, // 20 is outside the range
+		{[]int{10100}, nil, false},             // lower than the counter
+		{[]int{70000}, nil, false},             // outside the range
+		// A number outside the range doesn't keep those inside from counting.
+		{[]int{10600, 70000, 0}, nil, true},
+	} {
+		if _, _, raised, err := f.app.RaisePOSIXCounters(ctx, c.uids, c.gids); err != nil || raised != c.raised {
+			t.Fatalf("raise to %v/%v: %v %v", c.uids, c.gids, raised, err)
+		}
+	}
+	if uid := create("bob"); uid != 10601 {
+		t.Fatalf("bob: %d", uid)
+	}
+}
+
+// posix_defaults give new accounts their home and shell; existing accounts
+// keep theirs, and a chosen value wins.
+func TestPOSIXDefaultsApplyToNewAccounts(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.user("ann")
+	for _, bad := range []application.POSIXDefaults{
+		{HomeBase: "home", Shell: "/bin/zsh", ServiceShell: "/usr/sbin/nologin"},
+		{HomeBase: "/" + strings.Repeat("h", 224), Shell: "/bin/zsh", ServiceShell: "/usr/sbin/nologin"},
+		{HomeBase: "/srv/home", Shell: "zsh", ServiceShell: "/usr/sbin/nologin"},
+		{HomeBase: "/srv/home", Shell: "/bin/zsh", ServiceShell: ""},
+	} {
+		if err := f.app.SetPOSIXDefaults(bad); err == nil {
+			t.Errorf("%+v was accepted", bad)
+		}
+	}
+	if err := f.app.SetPOSIXDefaults(application.POSIXDefaults{HomeBase: "/srv/home/", Shell: "/bin/zsh", ServiceShell: "/usr/sbin/nologin"}); err != nil {
+		t.Fatal(err)
+	}
+	f.user("bob")
+	_, err := f.app.CreateUser(ctx, application.CreateUser{Username: "su_bot", DisplayName: "Bot", Kind: application.UserKindService})
+	mustAllow(t, "service account", err)
+	_, err = f.app.CreateUser(ctx, application.CreateUser{Username: "cat", DisplayName: "cat", Email: "cat@example.test",
+		HomeDirectory: "/home/cat", LoginShell: "/bin/bash"})
+	mustAllow(t, "chosen home and shell", err)
+	for name, want := range map[string][2]string{"ann": {"/home/ann", "/bin/bash"}, "bob": {"/srv/home/bob", "/bin/zsh"},
+		"su_bot": {"/nonexistent", "/usr/sbin/nologin"}, "cat": {"/home/cat", "/bin/bash"}} {
+		user, err := f.app.FindUserByUsername(ctx, name)
+		if err != nil || user.HomeDirectory != want[0] || user.LoginShell != want[1] {
+			t.Errorf("%s: home=%q shell=%q err=%v, want %v", name, user.HomeDirectory, user.LoginShell, err, want)
+		}
+	}
+}
+
+// A service account's password is readable by its domain's owners, so only
+// root owners give one a shell that logs in.
+func TestOnlyRootOwnersGiveServiceAccountsAShell(t *testing.T) {
+	f := setup(t)
+	admin := as(bootstrapApprover(t, f))
+	owner := as(f.user("ci_owner"))
+	_, err := f.app.CreateDomain(admin, application.CreateDomain{Name: "ci", DisplayName: "CI", Owners: []string{"ci_owner"}})
+	mustAllow(t, "domain", err)
+	_, err = f.app.CreateUser(owner, application.CreateUser{Username: "su_shell", DisplayName: "Shell", Kind: application.UserKindService, Domain: "ci", LoginShell: "/bin/bash"})
+	if !application.IsKind(err, application.KindForbidden) || !strings.Contains(err.Error(), "other than /sbin/nologin") {
+		t.Fatalf("a domain owner gives a new service account a shell: %v", err)
+	}
+	bot, err := f.app.CreateUser(owner, application.CreateUser{Username: "su_bot", DisplayName: "Bot", Kind: application.UserKindService, Domain: "ci"})
+	mustAllow(t, "a domain owner makes a service account", err)
+	_, err = f.app.PatchUser(owner, application.UserPatch{ID: bot.ID, LoginShell: ptr("/bin/bash"), ExpectedRevision: bot.Revision})
+	if !application.IsKind(err, application.KindForbidden) {
+		t.Fatalf("a domain owner gives a service account a shell: %v", err)
+	}
+	_, err = f.app.PatchUser(owner, application.UserPatch{ID: bot.ID, DisplayName: ptr("Build bot"), ExpectedRevision: bot.Revision})
+	mustAllow(t, "a domain owner edits the rest", err)
+	bot, err = f.app.FindUserByUsername(context.Background(), "su_bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.app.PatchUser(admin, application.UserPatch{ID: bot.ID, LoginShell: ptr("/bin/bash"), ExpectedRevision: bot.Revision})
+	mustAllow(t, "a root owner gives it a shell", err)
+}
+
+// A new account can't take a system account's name, or one grant.yaml
+// reserves; an account that already has one keeps it.
+func TestReservedUsernames(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.user("postgres")
+	f.app.SetReservedUsernames([]string{" Postgres "})
+	for _, name := range []string{"root", "sshd", "postgres"} {
+		_, err := f.app.CreateUser(ctx, application.CreateUser{Username: name, DisplayName: name, Email: name + "@example.test"})
+		if !application.IsKind(err, application.KindValidation) || !strings.Contains(err.Error(), "reserved") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := f.app.FindUserByUsername(ctx, "postgres"); err != nil {
+		t.Fatal("the existing account went:", err)
+	}
+	f.user("rooted")
+}

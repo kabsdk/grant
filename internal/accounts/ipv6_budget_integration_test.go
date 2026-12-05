@@ -15,7 +15,7 @@ func (f accountFixture) admitted(t *testing.T, ip string, global, perIP, reserve
 	var ok bool
 	address := p.ClientIP(ip)
 	if err := f.service.transact(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
-		verdict, err := clientBudget(ctx, tx, "login", &address, global, perIP, reserved, 900)
+		verdict, _, err := clientBudget(ctx, tx, "login", &address, global, perIP, reserved, 900)
 		ok = verdict == clientAdmitted
 		return err
 	}); err != nil {

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"time"
 
 	"grant/internal/application"
 )
@@ -46,9 +47,9 @@ func (a *API) listGroupMemberships(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, r, err)
 		return
 	}
-	values := make([]userRefJSON, 0, len(result.Values))
+	values := make([]memberJSON, 0, len(result.Values))
 	for _, value := range result.Values {
-		values = append(values, userRefJSON{UID: value.OtherID, Username: value.OtherName})
+		values = append(values, memberJSON{UID: value.OtherID, Username: value.OtherName, EndsOn: endOut(value.EndsOn)})
 	}
 	last := ""
 	if len(values) > 0 {
@@ -88,9 +89,9 @@ func (a *API) listRoleAssignments(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, r, err)
 		return
 	}
-	values := make([]userRefJSON, 0, len(result.Values))
+	values := make([]memberJSON, 0, len(result.Values))
 	for _, value := range result.Values {
-		values = append(values, userRefJSON{UID: value.OtherID, Username: value.OtherName})
+		values = append(values, memberJSON{UID: value.OtherID, Username: value.OtherName, EndsOn: endOut(value.EndsOn)})
 	}
 	last := ""
 	if len(values) > 0 {
@@ -127,14 +128,22 @@ func (a *API) deleteGroupMembership(w http.ResponseWriter, r *http.Request) {
 	a.groupMembership(w, r, false)
 }
 func (a *API) groupMembership(w http.ResponseWriter, r *http.Request, add bool) {
-	if !requireNoQuery(w, r) || !requireEmptyBody(w, r) {
+	if !requireNoQuery(w, r) || !add && !requireEmptyBody(w, r) {
 		return
 	}
 	cmd := application.UserGroupNameCommand{Username: r.PathValue("username"), GroupName: r.PathValue("group")}
 	var result application.RelationshipResult
 	var err error
 	if add {
+		chosen, end, ok := a.readLinkEnd(w, r)
+		if !ok {
+			return
+		}
+		cmd.EndsOn = end
 		result, err = a.app.AddUserToGroupByName(r.Context(), cmd)
+		if err == nil && chosen && result.Status != application.Added {
+			err = a.changeEnd(r, "group", cmd.Username, cmd.GroupName, end)
+		}
 	} else {
 		result, err = a.app.RemoveUserFromGroupByName(r.Context(), cmd)
 	}
@@ -165,14 +174,22 @@ func (a *API) deleteRoleAssignment(w http.ResponseWriter, r *http.Request) {
 	a.roleAssignment(w, r, false)
 }
 func (a *API) roleAssignment(w http.ResponseWriter, r *http.Request, add bool) {
-	if !requireNoQuery(w, r) || !requireEmptyBody(w, r) {
+	if !requireNoQuery(w, r) || !add && !requireEmptyBody(w, r) {
 		return
 	}
 	cmd := application.UserRoleNameCommand{Username: r.PathValue("username"), RoleName: r.PathValue("role")}
 	var result application.RelationshipResult
 	var err error
 	if add {
+		chosen, end, ok := a.readLinkEnd(w, r)
+		if !ok {
+			return
+		}
+		cmd.EndsOn = end
 		result, err = a.app.AssignRoleToUserByName(r.Context(), cmd)
+		if err == nil && chosen && result.Status != application.Added {
+			err = a.changeEnd(r, "role", cmd.Username, cmd.RoleName, end)
+		}
 	} else {
 		result, err = a.app.RemoveRoleFromUserByName(r.Context(), cmd)
 	}
@@ -207,4 +224,71 @@ func (a *API) writeLinkResult(w http.ResponseWriter, r *http.Request, add bool, 
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// linkEnd is the optional body of a PUT on a membership or role assignment:
+// its last day, or null for no end. Without a body a new one gets the time
+// limit from today, and one that exists stays as it is.
+type linkEnd struct {
+	EndsOn optionalString `json:"ends_on"`
+}
+
+// readLinkEnd reads linkEnd, reporting whether it chose an end.
+func (a *API) readLinkEnd(w http.ResponseWriter, r *http.Request) (bool, *time.Time, bool) {
+	if r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
+		return false, nil, true
+	}
+	var body linkEnd
+	if !decodeJSON(w, r, jsonMediaType, &body) {
+		return false, nil, false
+	}
+	if !body.EndsOn.Present || body.EndsOn.Null {
+		return body.EndsOn.Present, nil, true
+	}
+	day, err := time.Parse(time.DateOnly, body.EndsOn.Value)
+	if err != nil {
+		a.writeError(w, r, &application.AppError{Kind: application.KindValidation, Field: "ends_on", Message: "ends_on must be a date such as 2027-01-31"})
+		return false, nil, false
+	}
+	return true, &day, true
+}
+
+// changeEnd gives existing direct access the chosen last day.
+func (a *API) changeEnd(r *http.Request, kind, username, name string, end *time.Time) error {
+	user, err := a.app.FindUserByUsername(r.Context(), username)
+	if err != nil {
+		return err
+	}
+	targetID := ""
+	if kind == "group" {
+		group, err := a.app.FindGroupByName(r.Context(), name)
+		if err != nil {
+			return err
+		}
+		targetID = group.ID
+	} else {
+		role, err := a.app.FindRoleByName(r.Context(), name)
+		if err != nil {
+			return err
+		}
+		targetID = role.ID
+	}
+	_, err = a.app.SetAccessEnd(r.Context(), application.AccessEnd{UserID: user.ID, Kind: kind, TargetID: targetID, EndsOn: end})
+	return err
+}
+
+// memberJSON is an account given a group or role directly, and its last day:
+// null for no end.
+type memberJSON struct {
+	UID      string  `json:"uid"`
+	Username string  `json:"username"`
+	EndsOn   *string `json:"ends_on"`
+}
+
+func endOut(end *time.Time) *string {
+	if end == nil {
+		return nil
+	}
+	day := end.Format(time.DateOnly)
+	return &day
 }

@@ -142,3 +142,7 @@ func (s *Service) SetPersonLDAPPassword(ctx context.Context, username, password,
 		return op, ErrPasswordUnconfirmed
 	}
 }
+
+// EffectiveNow lets tests compare the shared effective-access query with the
+// other ways Grant works out access.
+var EffectiveNow = effectiveNow

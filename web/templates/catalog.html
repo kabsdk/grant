@@ -1,0 +1,80 @@
+{{/* A group's and a role's page, one tab at a time. */}}
+
+{{define "aboutrequests"}}{{if .Requestable}}Requestable · {{plural .ApprovalsRequired "approval" "approvals"}}{{else}}<span class="muted">Not requestable</span>{{end}}{{end}}
+
+{{/* The time limit, and the groups and roles that give it for longer, as facts. */}}
+{{define "limitfacts"}}<dt>Time limit</dt><dd>{{with .TimeLimit}}{{limitLabel .}} at most{{else}}<span class="muted">None</span>{{end}}</dd>
+{{if .Longer}}<dt>Given for longer by</dt><dd><span class="inl">{{range .Longer}}<a class="nm" href="/{{.Kind}}s/{{.Name}}">{{.Name}}</a>{{end}}</span></dd>{{end}}{{end}}
+
+{{/* Who has it: a filter, All or Directly for a group, Add member, and a page of holders with how they have it. */}}
+{{define "memberstab"}}{{$d := .D}}{{$p := .P}}{{$kind := .Kind}}{{$active := eq .Status "active"}}{{$canAdd := and .Can.manage_members $d.DirectAdd (not $d.Builtin) $active}}{{$canEnd := and .Can.manage_members (not $d.Builtin)}}
+<div class="subbar"><form method="get" action="{{$d.Base}}/members" data-live role="search">{{if $d.Direct}}<input type="hidden" name="view" value="direct">{{end}}{{template "searchfield" (dict "Value" $d.Query "Label" "Find a member")}}</form>
+{{if eq $kind "group"}}<span class="seg" role="group" aria-label="Who"><a href="{{withQuery $p.Path "view" ""}}"{{if not $d.Direct}} aria-current="true"{{end}}>All <span class="c">{{$d.Holders.Total}}</span></a><a href="{{withQuery $p.Path "view" "direct"}}"{{if $d.Direct}} aria-current="true"{{end}}>Directly <span class="c">{{$d.Holders.Direct}}</span></a></span>{{end}}
+<span class="grow"></span>{{if $canAdd}}<form class="addrow" method="post" action="/{{$kind}}s/{{$d.ID}}/{{if eq $kind "group"}}memberships{{else}}assignments{{end}}/add">{{template "csrf" $p}}<input type="text" name="username" data-suggest="user" placeholder="Username" aria-label="Account to add" autocomplete="off" required>{{template "howlong" $d.HowLong}}<button class="small">{{icon "plus"}}Add member</button></form>{{end}}</div>
+<div id="mlist" data-live-part>{{if $d.Holders.Rows}}<table class="fixed members"><thead><tr><th style="width:24%">Name</th><th style="width:16%">Username</th><th>How</th>{{if not $d.Builtin}}<th style="width:120px">Ends</th>{{end}}<th class="act" style="width:96px"></th></tr></thead><tbody>
+{{range $d.Holders.Rows}}{{$direct := le (len .Path) 2}}<tr class="link" data-href="/users/{{.Username}}"><td class="cut"><a class="nm" href="/users/{{.Username}}">{{.DisplayName}}</a>{{if eq .Kind "service"}}<span class="kw">Service account</span>{{end}}</td><td class="cut muted">{{.Username}}</td>
+<td class="cut">{{if and $d.Builtin (eq $kind "role")}}<span class="muted">Every account has it</span>{{else}}{{template "how" .}}{{end}}</td>
+{{if not $d.Builtin}}<td{{if and $direct $canEnd}} class="ec"{{end}}>{{if and $direct $canEnd}}{{template "endlink" (dict "URL" (printf "%s/members/%s/end" $d.Base .Username) "End" .EndsOn "Label" .DisplayName)}}{{else}}{{template "ends" .EndsOn}}{{end}}</td>{{end}}
+<td class="act">{{if and $direct $.Can.manage_members (not $d.Builtin)}}<form method="post" action="/{{$kind}}s/{{$d.ID}}/{{if eq $kind "group"}}memberships{{else}}assignments{{end}}/{{.Username}}/remove">{{template "csrf" $p}}<button class="rowact" data-confirm="Remove {{.Username}} from {{$d.Name}}?">Remove</button></form>{{end}}</td></tr>
+{{end}}</tbody></table>{{template "pager" $d.Pager}}{{else}}<p class="empty">{{if $d.Query}}Nobody matches.{{else}}Nobody has it.{{end}}</p>{{end}}</div>
+{{if eq $d.Name "g_iam_user"}}<p class="note">Everyone has it through the built-in role r_iam_user.</p>{{else if and (eq $kind "role") $d.Builtin}}<p class="note">Every account has it; it can't be added or removed.</p>{{else if not $d.DirectAdd}}<p class="note">Members only come through approved requests.</p>{{end}}{{end}}
+
+{{/* Settings: requests, members, and who manages it. */}}
+{{define "settingstab"}}{{$d := .D}}<section class="ss">{{template "ssh" "Requests"}}<dl class="facts"><dt>Requestable</dt><dd>{{if $d.Requestable}}Yes{{else}}No{{end}}</dd>{{if $d.Requestable}}<dt>Approvals needed</dt><dd>{{$d.ApprovalsRequired}}</dd>{{end}}</dl></section>
+<section class="ss">{{template "ssh" "Members"}}<dl class="facts"><dt>Adding members</dt><dd>{{if $d.DirectAdd}}Owners may add them directly{{else}}Only through requests{{end}}</dd>{{if not $d.Builtin}}{{template "limitfacts" $d}}{{end}}{{with .Reset}}<dt>Password reset</dt><dd>{{.}}</dd>{{end}}</dl></section>
+{{template "managedby" (dict "Managers" $d.Managers "Domain" $d.Domain)}}{{end}}
+
+{{/* Who manages an item: the owners of its domain and of the domains above, nearest first. */}}
+{{define "managedby"}}<section class="ss">{{template "ssh" "Managed by"}}{{template "managers" .}}</section>{{end}}
+{{define "managers"}}{{$dom := .Domain}}{{if .Managers}}<table class="fixed plain"><thead><tr><th style="width:30%">Manager</th><th>Name</th><th style="width:30%">Owns</th></tr></thead><tbody>
+{{range .Managers}}<tr><td class="cut"><a class="nm" href="/users/{{.Username}}">{{.Username}}</a></td><td class="cut">{{.DisplayName}}</td><td class="cut">{{if eq .Domain $dom}}This domain{{else}}<span class="inl"><span class="muted">Through</span><a class="nm" href="/domains/{{.DomainID}}">{{.DomainName}}</a></span>{{end}}</td></tr>
+{{end}}</tbody></table>{{else}}<p class="empty">Only root owners.</p>{{end}}{{end}}
+
+{{define "group_page"}}{{template "head" .}}{{$d := .Data}}{{$g := $d.Group}}
+{{template "itemhead" (dict "H" $d.Head "CSRF" .CSRF)}}
+<div class="sh-body">
+{{if eq $d.Tab ""}}{{with $g.Description}}<p class="lead">{{.}}</p>{{end}}
+<section class="ss">{{template "ssh" "About"}}<dl class="facts"><dt>Domain</dt><dd><a class="nm" href="/domains/{{$d.DomainID}}">{{$d.DomainName}}</a></dd><dt>GID</dt><dd><code>{{$g.GIDNumber}}</code></dd>
+<dt>Requests</dt><dd>{{template "aboutrequests" $d}}</dd>{{if not $g.Builtin}}{{template "limitfacts" $d}}{{end}}{{if $g.Builtin}}<dt>Kind</dt><dd>Built-in; it can't be changed</dd>{{else if $g.Protected}}<dt>Kind</dt><dd>Built-in; its members change as usual</dd>{{end}}</dl></section>
+<section class="ss">{{template "ssh" "At a glance"}}<dl class="facts">
+<dt>Who has it</dt><dd><a href="{{$d.Base}}/members">{{plural $d.Holders.Total "account" "accounts"}}</a><span class="muted"> · {{$d.Holders.Direct}} directly</span></dd>
+<dt>What it gives</dt><dd>{{if $d.GivesAll}}<a href="{{$d.Base}}/access">{{plural $d.GivesAll "group" "groups"}}</a><span class="muted"> · {{$d.GivesDirect}} directly</span>{{else}}<span class="muted">Only itself</span>{{end}}</dd>
+<dt>Given by</dt><dd>{{if $d.Given}}<a href="{{$d.Base}}/access">{{plural $d.Given "group or role" "groups and roles"}}</a>{{else}}<span class="muted">Nothing</span>{{end}}</dd></dl></section>
+
+{{else if eq $d.Tab "members"}}{{template "memberstab" (dict "D" $d "P" . "Kind" "group" "Status" $g.Status "Can" .Can)}}
+
+{{else if eq $d.Tab "access"}}{{$canLink := and .Can.manage_catalog (not $d.Builtin) (eq $g.Status "active")}}
+<section class="ss"><div class="ss-h"><h2>What it gives</h2>{{if $d.GivesAll}}<span class="n">{{plural $d.GivesAll "group" "groups"}} · {{$d.GivesDirect}} directly</span>{{end}}<div class="acts">{{if $canLink}}<form class="addrow" method="post" action="/groups/{{$d.ID}}/granted-groups/add">{{template "csrf" .}}<input type="text" name="granted_group_name" data-suggest="group" placeholder="Group" aria-label="Group to include" autocomplete="off" required><button class="small">{{icon "plus"}}Include</button></form>{{end}}</div></div>
+{{if $d.Gives}}{{template "givetree" (dict "Rows" $d.Gives "Head" "Group" "RemoveGroup" (and $canLink (printf "/groups/%s/granted-groups/%%s/remove" $d.ID)) "CSRF" .CSRF)}}{{else}}<p class="empty">Only itself.</p>{{end}}</section>
+<section class="ss">{{template "ssh" "Given by"}}{{if $d.GivenBy}}{{template "givetree" (dict "Rows" $d.GivenBy "Head" "Group or role" "CSRF" .CSRF)}}{{else}}<p class="empty">No group or role gives it.</p>{{end}}</section>
+
+{{else if eq $d.Tab "history"}}{{template "historytab" $d.History}}
+{{else if eq $d.Tab "settings"}}{{template "settingstab" (dict "D" $d "Reset" (or (and $g.SelfServicePasswordReset "Members may reset theirs") "Off for members"))}}{{end}}
+</div>
+{{template "foot" .}}{{end}}
+
+{{define "role_page"}}{{template "head" .}}{{$d := .Data}}{{$r := $d.Role}}
+{{template "itemhead" (dict "H" $d.Head "CSRF" .CSRF)}}
+<div class="sh-body">
+{{if eq $d.Tab ""}}{{with $r.Description}}<p class="lead">{{.}}</p>{{end}}
+<section class="ss">{{template "ssh" "About"}}<dl class="facts"><dt>Domain</dt><dd><a class="nm" href="/domains/{{$d.DomainID}}">{{$d.DomainName}}</a></dd>
+<dt>Requests</dt><dd>{{template "aboutrequests" $d}}</dd>{{if $r.Builtin}}<dt>Kind</dt><dd>Built-in; every account has it</dd>{{else}}{{template "limitfacts" $d}}{{end}}
+<dt>Offered by</dt><dd>{{if $d.Services}}<span class="inl">{{range $d.Services}}<a class="nm" href="/services/{{.Name}}">{{.DisplayName}}</a>{{end}}</span>{{else}}<span class="muted">No service</span>{{end}}</dd></dl></section>
+<section class="ss">{{template "ssh" "At a glance"}}<dl class="facts">
+<dt>Who has it</dt><dd><a href="{{$d.Base}}/members">{{if $r.Builtin}}Everyone{{else}}{{plural $d.Holders.Total "account" "accounts"}}{{end}}</a></dd>
+<dt>What it gives</dt><dd>{{if $d.GivesAll}}<a href="{{$d.Base}}/access">{{plural $d.GivesAll "group" "groups"}}</a>{{else}}<span class="muted">No groups yet</span>{{end}}</dd></dl></section>
+
+{{else if eq $d.Tab "members"}}{{template "memberstab" (dict "D" $d "P" . "Kind" "role" "Status" $r.Status "Can" .Can)}}
+
+{{else if eq $d.Tab "access"}}{{$canLink := and .Can.manage_catalog (not $d.Builtin) (eq $r.Status "active")}}
+<section class="ss"><div class="ss-h"><h2>What it gives</h2>{{if $d.GivesAll}}<span class="n">{{plural $d.GivesAll "group" "groups"}}</span>{{end}}<div class="acts">{{if $canLink}}<form class="addrow" method="post" action="/roles/{{$d.ID}}/granted-groups/add">{{template "csrf" .}}<input type="text" name="granted_group_name" data-suggest="group" placeholder="Group" aria-label="Group to give" autocomplete="off" required><button class="small">{{icon "plus"}}Add a group</button></form>{{end}}</div></div>
+{{if $d.Gives}}{{template "givetree" (dict "Rows" $d.Gives "Head" "Group" "RemoveGroup" (and $canLink (printf "/roles/%s/granted-groups/%%s/remove" $d.ID)) "CSRF" .CSRF)}}{{else}}<p class="empty">No groups yet.</p>{{end}}</section>
+<section class="ss">{{template "ssh" "Offered by"}}{{if $d.Services}}<table class="fixed plain"><thead><tr><th style="width:40%">Service</th><th>Shown as</th></tr></thead><tbody>{{range $d.Services}}<tr><td class="cut"><a class="nm" href="/services/{{.Name}}">{{.DisplayName}}</a>{{if ne .Status "active"}}<span class="pill">Hidden</span>{{end}}</td><td class="muted">{{$r.DisplayName}} in My account</td></tr>{{end}}</tbody></table>{{else}}<p class="empty">No service offers it.</p>{{end}}</section>
+{{if $d.Delegations}}<section class="ss">{{template "ssh" "Delegations"}}<p class="lead muted">Whoever has {{$r.Name}} may also, in these domains:</p><table class="fixed plain"><thead><tr><th style="width:22%">Domain</th><th>May</th><th style="width:30%">Limited to</th></tr></thead><tbody>
+{{range $d.Delegations}}<tr><td class="cut"><a class="nm" href="/domains/{{.DomainID}}">{{displayPath .Domain}}</a></td><td>{{range $i, $a := .Actions}}{{if $i}}, {{end}}{{actionLabel $a}}{{end}}{{with .Description}}<div class="meta">{{.}}</div>{{end}}</td><td class="cut">{{if .Targets}}<span class="inl">{{range .Targets}}<a class="nm" href="/{{.Type}}s/{{.Name}}">{{.Name}}</a>{{end}}</span>{{else}}<span class="muted">Everything there</span>{{end}}</td></tr>
+{{end}}</tbody></table></section>{{end}}
+
+{{else if eq $d.Tab "history"}}{{template "historytab" $d.History}}
+{{else if eq $d.Tab "settings"}}{{template "settingstab" (dict "D" $d)}}{{end}}
+</div>
+{{template "foot" .}}{{end}}

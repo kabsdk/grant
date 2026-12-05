@@ -3,31 +3,42 @@
 {{else if eq .View "email"}}{{template "account-email" .}}
 {{else if eq .View "password"}}{{template "account-password" .}}
 {{else if eq .View "services"}}{{template "account-services" .}}
+{{else if eq .View "requests"}}{{template "account-requests" .}}
+{{else if eq .View "approvals"}}{{template "account-approvals" .}}
+{{else if eq .View "request"}}{{template "account-request" .}}
 {{else}}{{template "account-overview" .}}{{end}}{{end}}{{template "foot" .}}{{end}}
 
 {{define "account-overview"}}<div class="col wide">
 {{if .Message}}<p class="notice" role="status">{{.Message}}</p>{{end}}
 <div><h1>{{.DisplayName}}{{if .Surname}} {{.Surname}}{{end}}</h1><p class="sub"><span class="mono">{{.Username}}</span>{{if .Email}} · {{.Email}}{{end}}</p></div>
+{{if .Waits}}<section class="panel waits" aria-labelledby="waits-heading"><h2 id="waits-heading">Waiting for you</h2><ul class="roles">
+{{range .Waits}}<li><div><div class="name">{{.Title}}</div><div class="hint">{{.Hint}}</div></div><div class="state"><a class="button small{{if .Ghost}} ghost{{end}}" href="{{.URL}}">{{.Action}}</a></div></li>{{end}}</ul></section>{{end}}
 <div class="grid">
 <section class="panel" aria-labelledby="profile-heading"><h2 id="profile-heading">Profile</h2><div class="kv">
 <div><div class="k">Name</div><div class="v"><span>{{.DisplayName}}{{if .Surname}} {{.Surname}}{{end}}</span><a class="button small ghost" href="/account/profile">Edit</a></div></div>
 <div><div class="k">Username</div><div><span class="mono">{{.Username}}</span> <span class="hint">· you sign in with this; it doesn't change</span></div></div>
 <div class="stack tight"><div class="k">Email address</div>
 <div class="v"><span class="row tight">{{if .Email}}{{.Email}}{{else}}Not set{{end}} {{if .Verified}}<span class="badge good">Confirmed</span>{{else}}<span class="badge warn">Not confirmed</span>{{end}}</span>{{if .EmailChange}}<a class="button small ghost" href="/account/email">Change</a>{{end}}</div>
-{{template "account-verification" .}}
 {{if .Pending}}{{if eq .Pending.Purpose "email_change"}}{{if or (eq .Pending.State "pending") (eq .Pending.State "ready")}}<p class="hint">Changing to {{.Pending.Address}}. <a href="/account/email">Finish the change</a></p>{{end}}{{end}}{{end}}
-{{if not .EmailChange}}<p class="hint">To change it, ask your Grant administrator.</p>{{end}}</div>
+{{if not .EmailChange}}<p class="hint">To change it, ask your administrator.</p>{{end}}
+{{if and .Email (not .Verified) (not .Verification)}}<p class="hint">Ask your administrator to confirm it.</p>{{end}}</div>
 </div></section>
 <section class="panel" aria-labelledby="password-heading"><h2 id="password-heading">Password</h2>
 {{if .PasswordMessage}}<p role="status">{{.PasswordMessage}}</p>{{end}}
 {{if .PasswordChange}}<p class="lead">You use it everywhere you sign in as <span class="mono">{{.Username}}</span>.</p><p><a class="button" href="/account/password">Change password</a></p>{{else if .PasswordPending}}<p><a class="button secondary" href="/account/password">See how it's going</a></p>{{else}}{{template "account-password-unavailable" .}}{{end}}
 {{template "account-reset-blocked" .}}</section>
 <section class="panel span" aria-labelledby="access-heading"><div class="head"><h2 id="access-heading">Your access</h2><a href="/account/services">Ask for more in Services</a></div>
-{{if .Access}}<div class="tablebox"><table><thead><tr><th scope="col">Service</th><th scope="col">Role</th><th scope="col">Status</th></tr></thead><tbody>
-{{range .Access}}<tr><td><a href="/account/services">{{.Service}}</a></td><td>{{.Role}}</td><td>{{if .Pending}}<span class="badge warn">Waiting for approval</span>{{else}}<span class="badge good">Active</span>{{end}}</td></tr>{{end}}
-</tbody></table></div>{{else}}<p class="hint">Nothing from Services yet.</p>{{end}}</section>
+{{if .Access}}<div class="tablebox"><table class="access"><thead><tr><th scope="col">Access</th><th scope="col">Service</th><th scope="col">Until</th><th scope="col"><span class="sr">Status</span></th></tr></thead><tbody>
+{{range .Access}}<tr><td{{with .Technical}} title="{{.}}"{{end}}>{{.Name}}</td><td>{{if .Service}}<a href="/account/services">{{.Service}}</a>{{else}}<span class="muted">—</span>{{end}}</td>
+<td>{{if .Through}}Through {{.Through}}{{with .Until}}, until {{.}}{{end}}{{else if .Until}}{{.Until}} <span class="hint">{{.In}}</span>{{else}}<span class="muted">No end</span>{{end}}</td>
+<td class="right">{{if .Waiting}}<a class="badge warn" href="{{.Waiting}}">Waiting to keep it</a>{{else if .Keep}}<a class="button small ghost" href="{{.Keep}}">Ask to keep it longer</a>{{else}}<span class="badge good">Active</span>{{end}}</td></tr>{{end}}
+</tbody></table></div>{{else}}<p class="hint">No access yet. Ask for it in Services.</p>{{end}}</section>
 </div>
-<form action="/account/session" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="muted small" type="submit">Stay signed in</button></form>
+<div class="foot"><form action="/account/session" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="muted small" type="submit">Stay signed in</button></form>
+<form class="row look" action="/account/theme" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><span class="hint">Look</span>
+<button class="small quiet" type="submit" name="theme" value="system" aria-pressed="{{if eq .Theme ""}}true{{else}}false{{end}}">System</button>
+<button class="small quiet" type="submit" name="theme" value="light" aria-pressed="{{if eq .Theme "light"}}true{{else}}false{{end}}">Light</button>
+<button class="small quiet" type="submit" name="theme" value="dark" aria-pressed="{{if eq .Theme "dark"}}true{{else}}false{{end}}">Dark</button></form></div>
 </div>{{end}}
 
 {{define "account-profile"}}<div class="col"><a class="back" href="/account">← My account</a>
@@ -44,13 +55,16 @@
 {{else if not .ResetBlockedBy}}<p class="hint">Confirm it so you can reset a forgotten password yourself.</p>{{end}}
 <div class="row"><form action="/email/verify" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="small ghost" type="submit">{{if .CurrentVerification}}Send another link{{else}}Send confirmation link{{end}}</button></form>
 {{if .CurrentVerification}}{{if eq .CurrentVerification.State "pending"}}<form action="/email/verification/cancel" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="request_id" value="{{.CurrentVerification.RequestID}}"><button class="small quiet" type="submit">Cancel</button></form>{{end}}{{end}}</div>
-{{else}}<p class="hint">Ask your Grant administrator to confirm it.</p>{{end}}{{end}}{{end}}
+{{else}}<p class="hint">Ask your administrator to confirm it.</p>{{end}}{{end}}{{end}}
 
 {{define "account-email"}}<div class="col mid"><a class="back" href="/account">← My account</a>
 {{if .Message}}<p class="notice" role="status">{{.Message}}</p>{{end}}
 {{if .EmailChange}}{{if and .Pending (eq .Pending.Purpose "email_change") (or (eq .Pending.State "pending") (eq .Pending.State "ready"))}}{{template "account-email-steps" .}}
-{{else}}{{template "account-email-form" .}}{{end}}
-{{else}}<section class="panel"><h1>Change email address</h1><p class="lead">Email changes aren't available for this account. Ask your Grant administrator to change it for you.</p></section>{{end}}</div>{{end}}
+{{else}}{{template "account-confirm" .}}{{template "account-email-form" .}}{{end}}
+{{else}}{{template "account-confirm" .}}<section class="panel"><h1>Change email address</h1><p class="lead">Email changes aren't available for this account. Ask your administrator to change it for you.</p></section>{{end}}</div>{{end}}
+
+{{define "account-confirm"}}{{if and .Email (not .Verified)}}<section class="panel stack" aria-labelledby="confirm-heading"><div><h2 id="confirm-heading">Confirm your email address</h2><p class="lead">{{.Email}} <span class="badge warn">Not confirmed</span></p></div>
+{{template "account-verification" .}}</section>{{end}}{{end}}
 
 {{define "account-email-steps"}}{{$new := eq .Pending.State "ready"}}{{$old := and $new (not .Pending.RequiredProofs)}}<section class="panel">
 <h1>Change email address</h1><p class="lead">From {{.Email}} to <strong>{{.Pending.Address}}</strong>. Until you save, {{.Email}} stays in use.</p>
@@ -60,12 +74,12 @@
 <form class="space" action="/email/change/resend" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="request_id" value="{{.Pending.RequestID}}"><button class="small ghost" type="submit">Send it again</button></form>{{end}}</div></li>
 <li>{{if $old}}<span class="dot done" aria-hidden="true">✓</span>{{else}}<span class="dot now" aria-hidden="true">2</span>{{end}}<div><div class="t">Approve from your current address</div>
 {{if $old}}<div class="d">Done: {{.Email}} approved the change.</div>{{else}}<div class="d">We sent a link to {{.Email}}. Open it to approve, or to cancel if this wasn't you.</div>{{end}}</div></li>
-<li><span class="dot later" aria-hidden="true">3</span><div><div class="t">Save the change</div><div class="d">Once both addresses agree. Saving signs you out of Grant in every browser.</div></div></li>
+<li><span class="dot later" aria-hidden="true">3</span><div><div class="t">Save the change</div><div class="d">Once both addresses agree. Saving signs you out in every browser.</div></div></li>
 </ol>
 <div class="row">{{if $old}}<form action="/email/change/activate" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="request_id" value="{{.Pending.RequestID}}"><button type="submit">Save change and sign out</button></form>{{else}}<button type="button" disabled>Save change and sign out</button>{{end}}
 <form action="/email/change/cancel" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="request_id" value="{{.Pending.RequestID}}"><button class="quiet" type="submit">Cancel change</button></form></div>
 </section>
-<p class="hint">Lost access to {{.Email}}? Ask your Grant administrator to change it for you.</p>{{end}}
+<p class="hint">Lost access to {{.Email}}? Ask your administrator to change it for you.</p>{{end}}
 
 {{define "account-email-form"}}<form class="panel stack" action="/email/change" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}">
 <div><h1>Change email address</h1><p class="lead">Your address now is {{.Email}}.</p></div>
@@ -73,15 +87,15 @@
 <div class="field"><label for="current-password">Current password</label><input id="current-password" type="password" name="current_password" autocomplete="current-password" required></div>
 <p class="hint">We'll email a link to the new address and one to your current address. The change only happens once both agree.</p>
 <div class="row"><button type="submit">Send links</button><a class="button quiet" href="/account">Cancel</a></div></form>
-<p class="hint">Lost access to {{.Email}}? Ask your Grant administrator to change it for you.</p>{{end}}
+<p class="hint">Lost access to {{.Email}}? Ask your administrator to change it for you.</p>{{end}}
 
-{{define "account-password-unavailable"}}<p class="hint">Password changes aren't available for this account. Ask your Grant administrator for help.</p>{{end}}
+{{define "account-password-unavailable"}}<p class="hint">Password changes aren't available for this account. Ask your administrator for help.</p>{{end}}
 
 {{define "account-password"}}<div class="col"><a class="back" href="/account">← My account</a>
 {{if .Message}}<p class="notice" role="status">{{.Message}}</p>{{end}}
 {{if .PasswordMessage}}<p class="notice" role="status">{{.PasswordMessage}}</p>{{end}}{{if .PasswordPending}}<p><a href="/account/password">Refresh status</a></p>{{end}}
 {{if .PasswordChange}}<form class="panel stack" action="/account/password" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="expected_policy_revision" value="{{.PasswordPolicy.Revision}}">
-<div><h1>Change password</h1><p class="lead">Saving signs you out of Grant in every browser and cancels open account links. Your API tokens keep working.</p></div>
+<div><h1>Change password</h1><p class="lead">Saving signs you out in every browser and cancels open account links.</p></div>
 <div class="field"><label for="current-password">Current password</label><input id="current-password" type="password" name="current_password" autocomplete="current-password" required autofocus></div>
 <div class="field"><label for="new-password">New password</label><input id="new-password" type="password" name="new_password" autocomplete="new-password" required></div>
 <div class="field"><label for="confirmation">Type it again</label><input id="confirmation" type="password" name="confirmation" autocomplete="new-password" required></div>
@@ -90,26 +104,94 @@
 {{else}}<section class="panel">{{if not .PasswordPending}}{{template "account-password-unavailable" .}}{{end}}<p><a class="button secondary" href="/account">Back to My account</a></p></section>{{end}}
 {{if .ResetBlockedBy}}<section class="panel">{{template "account-reset-blocked" .}}</section>{{end}}</div>{{end}}
 
-{{define "account-reset-blocked"}}{{if .ResetBlockedBy}}<div class="stack tight" id="reset-blocked"><h3>Forgot password is off for you</h3>
-<p>Self-service password reset is turned off for your account, because you are a member of:</p>
+{{define "account-reset-blocked"}}{{if .ResetBlockedBy}}<div class="stack tight" id="reset-blocked"><h3>Forgot password won't work for you</h3>
+<p>Because you are a member of:</p>
 <ul>{{range .ResetBlockedBy}}<li>{{.}}</li>{{end}}</ul>
-<p class="hint">These groups give a lot of access, so your mailbox alone can't set your password. If you forget your password, Forgot password won't send you a link: ask a Grant administrator to make you a reset link.</p></div>{{end}}{{end}}
+<p class="hint">These give a lot of access, so an email alone can't set your password. If you forget it, ask your administrator for a reset link.</p></div>{{end}}{{end}}
 
 {{define "account-services"}}{{$csrf := .CSRF}}<div class="col wide">
 {{if .Message}}<p class="notice" role="status">{{.Message}}</p>{{end}}
 <div><h1>Services</h1><p class="sub">Ask for the access you need. Someone who manages the service decides.</p></div>
+{{with .Find}}<section class="panel"><form class="listbar" method="get" action="/account/services" role="search"><input id="svq" type="search" name="q" placeholder="Find a service or role" value="{{.Query}}" aria-label="Find a service or role" autocomplete="off" maxlength="100"><span class="hint">{{.Count}}</span></form>
+{{with .Empty}}<p class="hint">{{.}}</p>{{end}}</section>{{end}}
 {{range $service := .Services}}<section class="panel" aria-labelledby="service-{{.ID}}"><div class="svc-head"><div><h2 id="service-{{.ID}}">{{.DisplayName}}</h2>{{if .Description}}<p class="sub">{{.Description}}</p>{{end}}</div>
 {{if .URL}}<a class="button small ghost" href="{{.URL}}" rel="noopener noreferrer">Open {{.DisplayName}}</a>{{end}}</div>
 {{if .Roles}}<ul class="roles">{{range .Roles}}<li><div><div class="name">{{.DisplayName}}</div>{{if .Description}}<div class="hint">{{.Description}}</div>{{end}}</div>
-{{if eq .State "held"}}<span class="badge good">You have this</span>
-{{else if eq .State "pending"}}<span class="badge warn">Waiting for approval</span>
-{{else}}<form method="post" action="/account/services/request"><input type="hidden" name="csrf_token" value="{{$csrf}}"><input type="hidden" name="service_id" value="{{$service.ID}}"><input type="hidden" name="role_id" value="{{.ID}}"><button class="small" type="submit">Request</button></form>{{end}}</li>{{end}}</ul>
+<div class="state">{{if or (eq .State "held") (eq .State "keeping")}}<span class="badge good">You have this</span>{{if .EndsOn}}<span class="hint">Until {{.EndsOn}}</span>{{end}}{{if eq .State "keeping"}}<a class="badge warn" href="/account/requests/{{.Request}}">Waiting to keep it</a>{{end}}
+{{else if eq .State "pending"}}<span class="badge warn">Waiting for approval</span><a href="/account/requests/{{.Request}}">See request</a>
+{{else if .TimeLimit}}<span class="hint">{{.TimeLimit}} at most</span>{{end}}</div>
+{{if and .Durations (or (eq .State "available") (and (eq .State "held") .EndsOn))}}<details class="asking" id="ask-{{$service.ID}}-{{.ID}}"><summary class="button small{{if .EndsOn}} ghost{{end}}">{{if .EndsOn}}Ask to keep it longer{{else}}Request{{end}}</summary>
+<form class="ask" method="post" action="/account/services/request"><input type="hidden" name="csrf_token" value="{{$csrf}}"><input type="hidden" name="service_id" value="{{$service.ID}}"><input type="hidden" name="role_id" value="{{.ID}}">
+<label for="dur-{{$service.ID}}-{{.ID}}">{{if .EndsOn}}Keep it for{{else}}How long{{end}}</label><div>{{$d := .Duration}}{{$ends := ""}}{{range .Durations}}{{if eq .Code $d}}{{$ends = .Ends}}{{end}}{{end}}<select id="dur-{{$service.ID}}-{{.ID}}" name="duration">{{range .Durations}}<option value="{{.Code}}"{{with .Ends}} data-ends="{{.}}"{{end}}{{if eq .Code $d}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+{{if .EndsOn}}<p class="hint" data-until>{{if $ends}}Until {{$ends}} if approved today.{{else}}With no end if approved.{{end}}</p>{{end}}{{if .TimeLimit}}<p class="hint">{{$service.DisplayName}} gives it for {{.TimeLimit}} at most.</p>{{end}}</div>
+<label for="why-{{$service.ID}}-{{.ID}}">Reason <span class="hint">(optional)</span></label><div><textarea id="why-{{$service.ID}}-{{.ID}}" name="reason" maxlength="500" placeholder="What you need it for, so the person who decides knows" data-count="count-{{$service.ID}}-{{.ID}}"></textarea>
+<p class="hint" id="count-{{$service.ID}}-{{.ID}}" aria-live="polite">Up to 500 characters</p></div>
+<div class="row"><button type="submit">{{if .EndsOn}}Ask to keep it{{else}}Send request{{end}}</button><button type="button" class="quiet" data-close-ask>Cancel</button></div></form></details>{{end}}</li>{{end}}</ul>
 {{else}}<p class="hint">Nothing to request here.</p>{{end}}</section>
-{{else}}<section class="panel"><p class="hint">No services yet.</p></section>{{end}}
-{{if .Requests}}<section class="panel" aria-labelledby="my-requests"><h2 id="my-requests">Your requests</h2><div class="tablebox"><table><tbody>
-{{range .Requests}}<tr><td><strong>{{.Target}}</strong><div class="hint">Requested {{slice .CreatedAt 0 10}}{{if .ResolvedAt}} · closed {{slice .ResolvedAt 0 10}}{{end}}</div></td><td>
-{{if eq .Status "pending"}}<div class="row"><span class="badge warn">Waiting for approval</span>{{if .Withdrawable}}<form method="post" action="/account/services/withdraw"><input type="hidden" name="csrf_token" value="{{$csrf}}"><input type="hidden" name="request_id" value="{{.ID}}"><button class="small quiet" type="submit">Withdraw request</button></form>{{end}}</div>
-{{else if eq .Status "approved"}}<span class="badge good">Approved</span>
-{{else if eq .Status "rejected"}}<span class="badge bad">Rejected</span>
-{{else}}<span class="badge muted">Cancelled</span>{{end}}</td></tr>{{end}}
-</tbody></table></div></section>{{end}}</div>{{end}}
+{{else}}{{if not .Find.Empty}}<section class="panel"><p class="hint">No services yet.</p></section>{{end}}{{end}}
+<p class="hint">Need something that isn't listed? Ask your administrator.</p></div>{{end}}
+
+{{define "account-requests"}}{{with .Mine}}<div class="col wide">
+{{if $.Message}}<p class="notice" role="status">{{$.Message}}</p>{{end}}
+<div><h1>Your requests</h1><p class="sub">Requests for your access: the ones you made, and ones someone made for you.</p></div>
+<section class="panel" aria-labelledby="wait-heading"><div class="head"><h2 id="wait-heading">Waiting for approval</h2><a href="/account/services">Ask for more in Services</a></div>
+{{if .Pending.Rows}}{{template "account-mine" .Pending}}{{else}}<p class="hint">Nothing waits.</p>{{end}}</section>
+<section class="panel" aria-labelledby="done-heading"><h2 id="done-heading">Decided</h2>
+{{if .Decided.Rows}}{{template "account-mine" .Decided}}{{template "account-pager" .Pager}}{{else}}<p class="hint">Nothing decided yet.</p>{{end}}</section></div>{{end}}{{end}}
+
+{{define "account-mine"}}<div class="tablebox"><table class="reqs mine"><colgroup><col><col><col><col><col></colgroup>
+<thead><tr><th scope="col">What</th><th scope="col">Asked by</th><th scope="col">Asked, {{.Zone}}</th><th scope="col">How long</th><th scope="col">Status</th></tr></thead><tbody>
+{{$zone := .Zone}}{{range .Rows}}<tr data-href="{{.URL}}"><td><a class="rowlink" href="{{.URL}}" title="{{.Title}}">{{if .Keep}}<span class="muted">Keep </span>{{end}}{{.Title}}</a><span class="hint">{{.KindLine}}</span></td>
+<td data-label="Asked by" title="{{.AskedBy}}">{{.AskedBy}}</td><td data-label="Asked, {{$zone}}">{{.Asked}}</td><td data-label="How long">{{.HowLong}}</td><td data-label="Status"><span class="badge {{.StatusClass}}">{{.StatusText}}</span></td></tr>{{end}}
+</tbody></table></div>{{end}}
+
+{{define "account-pager"}}{{with .}}<div class="pager"><span class="hint">{{.Range}}</span><div class="row">
+{{if .Prev}}<a class="button small quiet" href="{{.Prev}}">Previous</a>{{else}}<span class="button small quiet off" aria-disabled="true">Previous</span>{{end}}
+{{if .Next}}<a class="button small quiet" href="{{.Next}}">Next</a>{{else}}<span class="button small quiet off" aria-disabled="true">Next</span>{{end}}</div></div>{{end}}{{end}}
+
+{{define "account-approvals"}}{{with .Approvals}}<div class="col wide">
+{{if $.Message}}<p class="notice" role="status">{{$.Message}}</p>{{end}}
+<div><h1>Approvals</h1><p class="sub">{{if .Approver}}Requests you decide. Approving gives the access at once; you can shorten how long, not lengthen it.{{else}}You don't decide any requests.{{end}}</p></div>
+<nav class="tabs" aria-label="Approvals"><a href="/account/approvals"{{if not .Decided}} aria-current="page"{{end}}>Waiting for you<span class="n">{{.Waiting}}</span></a><a href="/account/decided"{{if .Decided}} aria-current="page"{{end}}>Decided by you<span class="n">{{.ByMe}}</span></a></nav>
+<section class="panel stack"><form class="listbar" method="get" action="{{if .Decided}}/account/decided{{else}}/account/approvals{{end}}" role="search"><input id="apq" type="search" name="q" placeholder="Find a person, role or service" value="{{.Query}}" aria-label="Find a request" autocomplete="off" maxlength="100"><span class="hint" id="apcount">{{.Count}}</span></form>
+{{if .Rows}}<div class="tablebox"><table class="reqs decides"><colgroup><col><col><col><col><col><col></colgroup>
+<thead><tr><th scope="col">Asked, {{.Zone}}</th><th scope="col">For</th><th scope="col">Asks for</th><th scope="col">Service</th><th scope="col">How long</th><th scope="col">{{if .Decided}}Status{{else}}Approvals{{end}}</th></tr></thead><tbody>
+{{range .Rows}}<tr data-href="{{.URL}}"><td data-label="Asked, {{$.Approvals.Zone}}">{{.Asked}}</td><td data-label="For" title="{{.For}}"><a class="rowlink" href="{{.URL}}">{{.For}}</a></td>
+<td data-label="Asks for" title="{{.Title}}">{{if .Keep}}<span class="muted">Keep </span>{{end}}{{.Title}}<span class="hint">{{.Kind}}</span></td>
+<td data-label="Service">{{if .Service}}{{.Service}}{{else}}<span class="muted">Asked in Management</span>{{end}}{{if .ServiceGone}}<span class="hint">No longer offered</span>{{end}}</td>
+<td data-label="How long">{{.HowLong}}</td>{{if $.Approvals.Decided}}<td data-label="Status"><span class="badge {{.StatusClass}}">{{.StatusText}}</span></td>{{else}}<td data-label="Approvals">{{.Approvals}}</td>{{end}}</tr>{{end}}
+</tbody></table></div>{{template "account-pager" .Pager}}{{else}}<p class="hint">{{.Empty}}</p>{{end}}</section></div>{{end}}{{end}}
+
+{{define "account-request"}}{{with .Request}}<div class="col wide"><a class="back" href="{{.Back}}">← {{.BackLabel}}</a>
+{{if $.Message}}<p class="notice" role="status">{{$.Message}}</p>{{end}}
+{{if not .Found}}<section class="panel"><h1>Request not found</h1><p class="lead">It may have been removed, or it isn't yours to see. Go back to the list.</p></section>
+{{else}}<div class="reqhead"><h1>{{.Title}}</h1><div class="row"><span class="badge {{.StatusClass}}">{{.StatusText}}</span><span class="hint">{{.Line}}</span>
+{{if .CanWithdraw}}<form method="post" action="/account/requests/{{.ID}}/withdraw"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="small quiet" type="submit">Withdraw request</button></form>{{end}}</div></div>
+{{with .Note}}<p class="notice">{{.}}</p>{{end}}
+{{with .Decide}}<section class="panel decide" aria-labelledby="decide-heading"><h2 id="decide-heading">Your decision</h2>
+<div class="why"><div class="k">{{.Requester}}'s reason</div>{{if .Why}}<p>“{{.Why}}”</p>{{else}}<p class="muted">None given</p>{{end}}</div>
+{{if .Unavailable}}<p>Approving {{.Target}} gives rights in Management and takes your password, which My account can't check. Approve it in Management, or reject it here.</p>
+{{else}}<form class="stack tight" method="post" action="{{$.Request.Base}}"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="decision" value="approve">
+{{if and .Error (ne .ErrorField "reason")}}<p class="notice bad" role="alert">{{.Error}}</p>{{end}}
+<div class="fields"><div class="field"><label for="apdur">How long</label><select id="apdur" name="duration">{{range .Choices}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select><p class="hint">{{.AskedHint}}</p></div>
+{{if .NeedsPassword}}<div class="field"><label for="appw">Your password</label><input id="appw" type="password" name="password" autocomplete="current-password" required{{if eq .ErrorField "password"}} autofocus aria-invalid="true"{{end}}><p class="hint">{{.PasswordHint}}</p></div>{{end}}</div>
+<p class="hint">{{.Left}}</p>
+<div class="row"><button type="submit">Approve</button><button class="secondary" type="button" data-reject hidden>Reject…</button></div></form>{{end}}
+<form class="stack tight" method="post" action="{{$.Request.Base}}" id="reject"{{if .Rejecting}} data-open{{end}}><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="decision" value="reject">
+{{if eq .ErrorField "reason"}}<p class="notice bad" role="alert">{{.Error}}</p>{{end}}
+<div class="field"><label for="rjreason">Why reject it?</label><textarea id="rjreason" name="reason" maxlength="500" required placeholder="What {{.First}} can do instead"{{if .Rejecting}} autofocus{{end}}>{{.Reason}}</textarea><p class="hint">{{if .RequesterEmailed}}{{.Requester}} is told your reason.{{else}}Nobody is emailed your reason: {{.Requester}} has no email address.{{end}}</p></div>
+<div class="row"><button type="submit">Reject request</button><button class="quiet" type="button" data-unreject hidden>Cancel</button></div></form></section>{{end}}
+<section class="panel" aria-labelledby="req-heading"><h2 id="req-heading">Request</h2><div class="facts">
+{{range .Facts}}<div><div class="k">{{.K}}</div><div class="v2">{{if .Muted}}<span class="muted">{{.V}}</span>{{else if .Title}}<span title="{{.Title}}">{{.V}}</span>{{else}}{{.V}}{{end}}{{if .Extra}}{{if .Badge}}<span class="badge warn">{{.Extra}}</span>{{else if .Quote}}<div class="hint">“{{.Extra}}”</div>{{else}}<span class="hint">{{.Extra}}</span>{{end}}{{end}}</div></div>
+{{end}}</div></section>
+<section class="panel" aria-labelledby="brings-heading"><div class="head"><h2 id="brings-heading">What it gives</h2><span class="hint">{{.BringsCount}}</span></div>
+{{if .Brings}}<div class="tablebox"><table class="brings"><thead><tr><th scope="col">Group</th><th scope="col">{{.BringsWho}}</th></tr></thead><tbody>
+{{range .Brings}}<tr><td title="{{.Name}}">{{.Title}}</td><td>{{if .New}}<span class="badge good">New</span>{{else}}<span class="hint">{{.Has}}</span>{{end}}</td></tr>{{end}}
+</tbody></table></div>{{else}}<p class="hint">It gives no groups.</p>{{end}}</section>
+<section class="panel" aria-labelledby="earlier-heading"><h2 id="earlier-heading">{{.EarlierTitle}}</h2>
+{{if .Earlier}}<div class="tablebox"><table><thead><tr><th scope="col">Asked, {{.Zone}}</th><th scope="col">Asked by</th><th scope="col">How long</th><th scope="col">Status</th></tr></thead><tbody>
+{{range .Earlier}}<tr><td><a href="{{.URL}}">{{.Asked}}</a></td><td>{{.AskedBy}}</td><td>{{.HowLong}}</td><td><span class="badge {{.StatusClass}}">{{.StatusText}}</span></td></tr>{{end}}
+</tbody></table></div>{{else}}<p class="hint">{{.EarlierNone}}</p>{{end}}</section>
+<section class="panel" aria-labelledby="hist-heading"><h2 id="hist-heading">History</h2>
+<div class="tablebox"><table class="hist"><tbody>{{range .History}}<tr><td>{{.When}}</td><td>{{.Text}}</td><td>{{.By}}</td></tr>{{else}}<tr><td colspan="3" class="hint">Nothing recorded yet.</td></tr>{{end}}</tbody></table></div></section>
+{{end}}</div>{{end}}{{end}}

@@ -107,19 +107,8 @@ func (s *Service) RequestCurrentEmailVerification(ctx context.Context, token p.S
 		if err = tx.QueryRow(ctx, `SELECT email FROM users WHERE id=$1`, a.userID).Scan(&email); err != nil {
 			return err
 		}
-		var recent bool
-		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM account_mail_outbox WHERE user_id=$1 AND created_at>clock_timestamp()-interval '1 minute')`, a.userID).Scan(&recent); err != nil {
+		if err = mailBudget(ctx, tx, a.userID); err != nil {
 			return err
-		}
-		if recent {
-			return denied("rate_limited")
-		}
-		allowed, err := budget(ctx, tx, "mail_user", a.userID, 5, 3600)
-		if err != nil {
-			return err
-		}
-		if !allowed {
-			return denied("rate_limited")
 		}
 		workflowID, err := s.issueCurrentVerification(ctx, tx, a.userID, state, email)
 		if err != nil {
@@ -150,7 +139,8 @@ func (s *Service) issueCurrentVerification(ctx context.Context, tx pgx.Tx, userI
 	err = tx.QueryRow(ctx, `SELECT id::text,expires_at FROM account_workflows WHERE user_id=$1 AND purpose='current_verification' AND ended_at IS NULL FOR UPDATE`, userID).Scan(&workflowID, &expires)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = tx.QueryRow(ctx, `INSERT INTO account_workflows(user_id,purpose,email_version,credential_version,recovery_version,lifecycle_version,expires_at)
-			 VALUES($1,'current_verification',$2,$3,$4,$5,clock_timestamp()+interval '24 hours') RETURNING id::text,expires_at`, userID, state.EmailVersion, state.CredentialVersion, state.RecoveryVersion, state.LifecycleVersion).Scan(&workflowID, &expires)
+			 VALUES($1,'current_verification',$2,$3,$4,$5,clock_timestamp()+make_interval(secs=>$6)) RETURNING id::text,expires_at`, userID, state.EmailVersion, state.CredentialVersion, state.RecoveryVersion, state.LifecycleVersion,
+			accountstate.LinkLifetime.Seconds()).Scan(&workflowID, &expires)
 	}
 	if err != nil {
 		return "", err
@@ -237,8 +227,9 @@ func (s *Service) SendEmailVerification(ctx context.Context, uid string) error {
 
 // VerifyEmailFromLink verifies the current address as soon as its link is
 // used, without signing in: holding the link proves the mailbox. It returns
-// verified, used, expired or invalid. An email-change link returns sign_in
-// and stays unused, because that change is confirmed while signed in.
+// verified, used, expired or invalid; verified_reset is verified for someone
+// Forgot password can then send a link to. An email-change link returns
+// sign_in and stays unused, because that change is confirmed while signed in.
 func (s *Service) VerifyEmailFromLink(ctx context.Context, pre p.Secret, request p.LimitedProof) (string, error) {
 	if !p.Valid(request) {
 		return "", denied("invalid_request")
@@ -254,8 +245,9 @@ func (s *Service) VerifyEmailFromLink(ctx context.Context, pre p.Secret, request
 	}
 	hash := digest(string(request.Token))
 	outcome := "invalid"
+	var userID string
 	err := s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		var purpose, userID, workflowID string
+		var purpose, workflowID string
 		var used, expired bool
 		err := tx.QueryRow(ctx, `SELECT purpose,user_id::text,workflow_id::text,consumed_at IS NOT NULL,expires_at<=clock_timestamp()
 			FROM account_tokens WHERE token_hash=$1 AND purpose IN ('current_verification','new_mailbox')`, hash).
@@ -312,6 +304,16 @@ func (s *Service) VerifyEmailFromLink(ctx context.Context, pre p.Secret, request
 		}
 		outcome = "verified"
 		return s.event(ctx, tx, "account_email.verified", userID, "", map[string]string{"workflow_id": workflowID, "from": "link"})
+	})
+	if err != nil || outcome != "verified" || !s.recovery || s.password == nil {
+		return outcome, err
+	}
+	err = s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		blockers, err := accountstate.ResetBlockers(ctx, tx, userID)
+		if err == nil && len(blockers) == 0 {
+			outcome = "verified_reset"
+		}
+		return err
 	})
 	if err != nil {
 		return "", err

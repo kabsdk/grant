@@ -35,6 +35,9 @@ const (
 
 	Added   RelationshipAction = "added"
 	Removed RelationshipAction = "removed"
+	// Expired is a membership or role assignment that Grant ended after its
+	// last day.
+	Expired RelationshipAction = "expired"
 )
 
 // Event is a closed, typed description of a transition that is committed with
@@ -57,8 +60,8 @@ func (e GenericEvent) Kind() string          { return e.EventKind }
 func (e GenericEvent) OccurredAt() time.Time { return e.At }
 
 func NewGenericEvent(kind string, data map[string]string, at time.Time) (Event, error) {
-	if len(strings.Split(kind, ".")) != 2 || strings.TrimSpace(kind) != kind {
-		return nil, fmt.Errorf("invalid generic change kind %q", kind)
+	if _, ok := genericKinds[kind]; !ok {
+		return nil, fmt.Errorf("unregistered history kind %q", kind)
 	}
 	return GenericEvent{EventKind: kind, Data: data, At: at}, nil
 }
@@ -67,7 +70,10 @@ type ResourceEvent struct {
 	Resource   ResourceType
 	Action     ResourceAction
 	ResourceID string
-	At         time.Time
+	// Details are what changed, as the command describes it: the changed
+	// fields with their previous values, and a move between domains.
+	Details map[string]string
+	At      time.Time
 }
 
 func (e ResourceEvent) Kind() string          { return string(e.Resource) + "." + string(e.Action) }
@@ -79,7 +85,12 @@ type RelationshipEvent struct {
 	RelationshipID string
 	LeftID         string
 	RightID        string
-	At             time.Time
+	// EndsOn is the last day of a membership or role assignment, as
+	// 2006-01-02: the one it was given with, or the one it ran until.
+	EndsOn string
+	// SelfGiven marks access a root owner gave themself.
+	SelfGiven bool
+	At        time.Time
 }
 
 func (e RelationshipEvent) Kind() string          { return string(e.Relationship) + "." + string(e.Action) }
@@ -102,11 +113,20 @@ func NewEvent(kind string, data map[string]string, at time.Time) (Event, error) 
 		if id == "" {
 			return nil, fmt.Errorf("change %q has no resource ID", kind)
 		}
-		return ResourceEvent{Resource: ResourceType(parts[0]), Action: action, ResourceID: id, At: at}, nil
+		details := map[string]string{}
+		for key, value := range data {
+			if key != parts[0]+"_id" {
+				details[key] = value
+			}
+		}
+		return ResourceEvent{Resource: ResourceType(parts[0]), Action: action, ResourceID: id, Details: details, At: at}, nil
 	}
 	relationship := RelationshipType(parts[0])
 	action := RelationshipAction(parts[1])
-	if action != Added && action != Removed {
+	if action != Added && action != Removed && action != Expired {
+		return nil, fmt.Errorf("invalid relationship change kind %q", kind)
+	}
+	if action == Expired && relationship != Membership && relationship != RoleAssignment {
 		return nil, fmt.Errorf("invalid relationship change kind %q", kind)
 	}
 	var left, right string
@@ -125,7 +145,8 @@ func NewEvent(kind string, data map[string]string, at time.Time) (Event, error) 
 	if data["relationship_id"] == "" || left == "" || right == "" {
 		return nil, fmt.Errorf("change %q has incomplete identifiers", kind)
 	}
-	return RelationshipEvent{Relationship: relationship, Action: action, RelationshipID: data["relationship_id"], LeftID: left, RightID: right, At: at}, nil
+	return RelationshipEvent{Relationship: relationship, Action: action, RelationshipID: data["relationship_id"], LeftID: left, RightID: right,
+		EndsOn: data["ends_on"], SelfGiven: data["self_given"] == "true", At: at}, nil
 }
 
 // Recorder participates in the command's database transaction. A returned
@@ -201,6 +222,9 @@ func (PostgresRecorder) Record(ctx context.Context, tx pgx.Tx, event Event) erro
 	payload := map[string]any{}
 	switch value := event.(type) {
 	case ResourceEvent:
+		for key, item := range value.Details {
+			payload[key] = item
+		}
 		payload["resource_type"] = value.Resource
 		payload["resource_id"] = value.ResourceID
 	case RelationshipEvent:
@@ -208,6 +232,12 @@ func (PostgresRecorder) Record(ctx context.Context, tx pgx.Tx, event Event) erro
 		payload["relationship_id"] = value.RelationshipID
 		payload["left_id"] = value.LeftID
 		payload["right_id"] = value.RightID
+		if value.EndsOn != "" {
+			payload["ends_on"] = value.EndsOn
+		}
+		if value.SelfGiven {
+			payload["self_given"] = "true"
+		}
 	case GenericEvent:
 		for key, item := range value.Data {
 			payload[key] = item

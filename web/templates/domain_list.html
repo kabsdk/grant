@@ -1,5 +1,0 @@
-{{define "domain_list"}}{{template "head" .}}
-<div class="actions"><h1 style="margin:0;flex:1">Domains</h1>{{if .Anywhere.manage_domains}}<a class="button" href="/domains/new">Create domain</a>{{end}}</div>
-<p>Domains are folders with owners. Owners run their domain and every domain below it. Group and role names are unique across all domains.</p>
-<table><thead><tr><th>Path</th><th>Display name</th><th>Status</th></tr></thead><tbody>{{range .Data.Domains}}<tr><td><a href="/domains/{{.ID}}"><code>{{displayPath .Path}}</code></a>{{if .Builtin}} {{template "builtin"}}{{end}}</td><td>{{.DisplayName}}</td><td>{{template "status" .Status}}</td></tr>{{end}}</tbody></table>
-{{template "foot" .}}{{end}}

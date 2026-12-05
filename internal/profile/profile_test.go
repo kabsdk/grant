@@ -133,3 +133,24 @@ func refused(t *testing.T, category string, r rune) int {
 	}
 	return 1
 }
+
+// LDAP's mail, homeDirectory and loginShell are IA5: ASCII only.
+func TestEmailAndPathAreASCII(t *testing.T) {
+	for value, want := range map[string]bool{
+		"alice@example.test": true, "a.b+tag@sub.example.test": true,
+		"ålice@example.test": false, "alice@exämple.test": false, "Alice <alice@example.test>": false,
+		"alice example@test": false, "alice": false, "": false, "\"a b\"@example.test": false,
+	} {
+		if got := Email(value); got != want {
+			t.Errorf("Email(%q) = %v", value, got)
+		}
+	}
+	for value, want := range map[string]bool{
+		"/home/alice": true, "/home/a b": true, "/bin/bash": true,
+		"home/alice": false, "/home/åse": false, "/home/a\nb": false, "/" + strings.Repeat("a", 255): false,
+	} {
+		if got := Path(value); got != want {
+			t.Errorf("Path(%q) = %v", value, got)
+		}
+	}
+}

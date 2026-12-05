@@ -23,10 +23,13 @@ type User struct {
 	// Domain is the path of the domain whose administrators manage the user;
 	// empty for the root domain.
 	Domain string
+	// Withheld says Email, UIDNumber, HomeDirectory and LoginShell were left
+	// out because the reader may not read them.
+	Withheld bool
 }
 
 func (u User) Active() bool { return u.Status == "active" }
 
 // IsBreakGlass reports Grant's own recovery account, the only user without a
 // UID number.
-func (u User) IsBreakGlass() bool { return u.UIDNumber == 0 }
+func (u User) IsBreakGlass() bool { return u.UIDNumber == 0 && !u.Withheld }

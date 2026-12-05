@@ -37,6 +37,12 @@ type Principal struct {
 	// CredentialID is the API token or browser session that authenticated
 	// the principal. It is recorded with audited changes.
 	CredentialID string
+	// For a Management session: how its person signed in (SignInLDAP,
+	// SignInOIDC, or BreakGlassUsername for administrator), and until when
+	// they may do sensitive things without confirming it's them; zero when
+	// they must confirm first.
+	SignedInWith   string
+	ConfirmedUntil time.Time
 }
 
 type BootstrapResult struct {

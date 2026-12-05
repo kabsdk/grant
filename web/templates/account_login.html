@@ -1,11 +1,12 @@
 {{define "login"}}{{template "head" .}}<div class="col">
 {{if eq .Data.Method "oidc"}}<section class="panel"><h1>Sign in</h1><p class="lead">Continue to {{.Data.ProviderName}}.</p>
 <form method="post" action="/login/oidc">{{template "csrf" .}}<button type="submit" class="full">Sign in with {{.Data.ProviderName}}</button></form></section>
+<p class="hint">Forgot your password? <a href="{{.Data.RecoveryURL}}">Choose a new one</a>.</p>
 {{else if eq .Data.Method "ldap"}}<form class="panel stack" method="post" action="/login">{{template "csrf" .}}<h1>Sign in</h1>
-<div class="field"><label for="username">Username</label><input id="username" name="username" value="{{.Data.Username}}" autocomplete="username" autofocus required maxlength="63" autocapitalize="none" spellcheck="false"></div>
+<div class="field"><label for="username">Username</label><input id="username" name="username" value="{{.Data.Username}}" autocomplete="username" autofocus required maxlength="63" autocapitalize="none" spellcheck="false">
+<p class="hint" id="administrator-note" hidden><code>administrator</code> signs in to Management, with Recovery sign in, not here.</p></div>
 <div class="field"><div class="head"><label for="password">Password</label><a href="{{.Data.RecoveryURL}}">Forgot password?</a></div><input id="password" type="password" name="password" autocomplete="current-password" required></div>
 <button type="submit" class="full">Sign in</button></form>
 <p class="hint">New here? Your welcome email has the link to choose your first password.</p>
-{{else}}<section class="panel"><h1>Sign in</h1><p class="lead">Signing in isn't set up yet. Ask your Grant administrator.</p></section>{{end}}
-<p class="hint">The <code>administrator</code> recovery account signs in to management, not here.</p>
+{{else}}<section class="panel"><h1>Sign in</h1><p class="lead">Signing in isn't set up yet. Ask your administrator.</p></section>{{end}}
 </div>{{template "foot" .}}{{end}}

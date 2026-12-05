@@ -106,7 +106,7 @@ func TestPersonCreationQueuesOneWelcomeAndReplaysWithoutSendingAgain(t *testing.
 	}
 	// Only an in-memory fixture transport is used; no SMTP connection is made.
 	did, err := store.Step(ctx, onboardingTransport(func(_ context.Context, m accountmail.Message) error {
-		if m.Recipient != "welcome@example.test" || m.Username != "welcome_person" || m.Purpose != "enrollment" || !strings.HasPrefix(m.Link, "https://accounts.example.test/reset-password#token=") {
+		if m.Recipient != "welcome@example.test" || m.Username != "welcome_person" || m.Purpose != "enrollment" || !strings.HasPrefix(m.Link, "https://accounts.example.test/enroll#token=") {
 			t.Fatal("wrong welcome link or recipient")
 		}
 		return nil

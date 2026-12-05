@@ -1,0 +1,63 @@
+{{/* Requests: those waiting for the viewer's decision, those decided, or all they may see. */}}
+{{define "requests"}}{{template "head" .}}{{$d := .Data}}
+<div class="tb"><div class="tb-t"><h1>Requests</h1><span class="tb-n">{{$d.Counts.All}}</span></div>
+<div class="tb-tools"><span class="seg" role="group" aria-label="Which requests">{{range $d.Views}}<a href="{{.URL}}"{{if .On}} aria-current="true"{{end}}>{{.Label}} <span class="c">{{.Count}}</span></a>{{end}}</span></div>
+<span class="grow"></span><div class="tb-right"><a class="button primary" href="/requests/new">{{icon "plus"}}Request access</a></div></div>
+<div class="panel">{{if $d.Rows}}{{template "reqtable" $d.Rows}}{{template "pager" $d.Pager}}
+{{else}}<p class="empty pad">{{if eq $d.View "waiting"}}Nothing is waiting for you.{{else if eq $d.View "decided"}}Nothing decided yet.{{else}}No requests.{{end}}</p>{{end}}</div>
+{{template "foot" .}}{{end}}
+
+{{/* Requests one per row, the same on Home and under Requests. */}}
+{{define "reqtable"}}<table class="fixed"><thead><tr><th style="width:150px">Asked, {{zone}}</th><th style="width:14%">For</th><th style="width:20%">Asks for</th><th style="width:120px">How long</th><th>Reason</th><th style="width:12%">Asked by</th><th class="num" style="width:100px">Approvals</th><th style="width:110px">Status</th></tr></thead><tbody>
+{{range .}}<tr class="link" data-href="/requests/{{.ID}}"><td class="nw"><a class="nm" href="/requests/{{.ID}}">{{moment .CreatedAt}}</a></td><td class="cut" title="{{.SubjectUsername}}">{{.SubjectName}}</td>
+<td class="cut"><span class="tcell">{{if .KeepLonger}}<span class="muted">Keep</span>{{end}}<span title="{{.Target.Name}}">{{.TargetDisplayName}}</span><span class="kw">{{if eq .Target.Type "role"}}Role{{else}}Group{{end}}</span></span></td>
+<td class="nw">{{template "reqlength" .}}</td><td class="cut muted" title="{{.Reason}}">{{.Reason}}</td><td class="cut" title="{{.RequesterUsername}}">{{.RequesterName}}</td><td class="num">{{.Approvals}} of {{.ApprovalsRequired}}</td><td>{{template "status" .Status}}</td></tr>
+{{end}}</tbody></table>{{end}}
+
+{{/* How long a request gives: what it gives now while pending or once approved, otherwise what was asked. */}}
+{{define "reqlength"}}{{if or (eq .Status "pending") (eq .Status "approved")}}{{durationLabel .Gives}}{{else}}{{durationLabel .Duration}}{{end}}{{end}}
+
+{{/* One request: what it asks, what approving gives, the subject's earlier requests, who decides, and the decision. */}}
+{{define "request_page"}}{{template "head" .}}{{$d := .Data}}{{$q := $d.Request}}{{$pending := eq $q.Status "pending"}}
+{{template "itemhead" (dict "H" $d.Head "CSRF" .CSRF)}}
+<div class="sh-body">
+{{if eq $d.Tab ""}}<section class="ss">{{template "ssh" "Request"}}<dl class="facts">
+<dt>For</dt><dd><span class="inl"><a class="nm" href="/users/{{$q.SubjectUsername}}">{{$q.SubjectName}}</a><span class="muted">{{$q.SubjectUsername}}</span></span></dd>
+<dt>Asks for</dt><dd><span class="inl"><a class="nm" href="/{{$q.Target.Type}}s/{{$q.Target.Name}}">{{$q.Target.Name}}</a><span class="muted">{{$q.TargetDisplayName}} · {{if eq $q.Target.Type "role"}}Role{{else}}Group{{end}}</span></span></dd>
+<dt>Service</dt><dd>{{if $q.Service}}<span class="inl"><a class="nm" href="/services/{{$q.Service}}">{{$q.ServiceDisplayName}}</a>{{if and $pending (not $q.ServiceOffers)}}<span class="muted">{{$q.ServiceDisplayName}} no longer offers it</span>{{end}}</span>{{else}}<span class="muted">None; asked in Management</span>{{end}}</dd>
+{{if and $q.KeepLonger $pending}}<dt>Has it now</dt><dd>{{with $q.HasUntil}}Until {{.Format "2006-01-02"}}{{else}}With no end{{end}}</dd>{{end}}
+{{if ne $q.Gives $q.Duration}}{{if or $pending (eq $q.Status "approved")}}<dt>Asked for</dt><dd>{{durationLabel $q.Duration}}</dd>{{end}}{{end}}
+{{if $pending}}<dt>How long</dt><dd>{{if and $d.CanDecide (gt (len $d.Choices) 1)}}<span class="inl" data-qshow><span>{{durationLabel $q.Gives}}</span>{{with $d.GivesEnds}}<span class="muted">until {{.}} if approved today</span>{{end}}<button type="button" class="link" data-qchange hidden>Change</button></span>
+<div class="qchange" data-qpick><select name="duration" form="approve" id="qa" aria-label="How long" data-gives="{{$q.Gives}}">{{range $d.Choices}}<option value="{{.Value}}" data-ends="{{.Ends}}"{{if eq .Value $q.Gives}} selected{{end}}>{{.Label}}</option>{{end}}</select><div class="hint" id="qa-h">{{with $d.GivesEnds}}Approved today, it ends {{.}}.{{else}}It has no end.{{end}} You can shorten it, not lengthen it.</div></div>
+{{else}}<span class="inl"><span>{{durationLabel $q.Gives}}</span>{{with $d.GivesEnds}}<span class="muted">until {{.}} if approved today</span>{{end}}</span>{{end}}</dd>
+{{else if eq $q.Status "approved"}}<dt>Given for</dt><dd>{{durationLabel $q.Gives}}</dd><dt>Ends</dt><dd>{{with $q.EndsOn}}{{.Format "2006-01-02"}}{{else}}No end{{end}}</dd>
+{{else}}<dt>Asked for</dt><dd>{{durationLabel $q.Duration}}</dd>{{end}}
+<dt>Time limit</dt><dd>{{with $q.TimeLimit}}{{limitLabel .}}{{else}}<span class="muted">None</span>{{end}}</dd>
+<dt>Reason</dt><dd>{{if $q.Reason}}{{$q.Reason}}{{else}}<span class="muted">None given</span>{{end}}</dd>
+<dt>Asked by</dt><dd><span class="inl"><a class="nm" href="/users/{{$q.RequesterUsername}}">{{$q.RequesterName}}</a><span class="muted">{{$q.RequesterUsername}}</span></span></dd>
+<dt>Asked</dt><dd>{{stamp $q.CreatedAt}}</dd>
+<dt>Approvals</dt><dd>{{$q.Approvals}} of {{$q.ApprovalsRequired}}</dd>
+{{range $d.Decisions}}<dt>{{if eq .Decision "approve"}}Approved by{{else}}Rejected by{{end}}</dt><dd><span class="inl"><a class="nm" href="/users/{{.ApproverUsername}}">{{or .ApproverName .ApproverUsername}}</a><span class="muted">{{if .Duration}}{{forHow .Duration}} · {{end}}{{stamp .CreatedAt}}</span></span>{{with .Reason}}<div>{{.}}</div>{{end}}</dd>
+{{end}}{{with $q.ResolvedAt}}{{if not $pending}}<dt>{{if eq $q.Status "cancelled"}}Cancelled{{else}}Decided{{end}}</dt><dd>{{stamp .}}</dd>{{end}}{{end}}</dl></section>
+
+{{$new := 0}}{{range $d.Gives}}{{if not (index $d.Has .)}}{{$new = add $new 1}}{{end}}{{end}}
+<section class="ss"><div class="ss-h"><h2>What it gives</h2>{{if $d.Gives}}<span class="n">{{plural (len $d.Gives) "group" "groups"}} · {{$new}} new</span>{{end}}</div>
+{{if $d.Gives}}<table class="fixed"><thead><tr><th style="width:40%">Group</th><th>Display name</th><th style="width:180px">Now</th></tr></thead><tbody>
+{{range $d.Gives}}<tr class="link" data-href="/groups/{{.}}"><td class="cut"><a class="nm" href="/groups/{{.}}">{{.}}</a></td><td class="cut">{{(index $d.Index (printf "g:%s" .)).DisplayName}}</td><td class="nw">{{if index $d.Has .}}<span class="muted">Has it</span>{{else}}New{{end}}</td></tr>
+{{end}}</tbody></table>{{else}}<p class="empty">No groups yet.</p>{{end}}</section>
+
+<section class="ss"><div class="ss-h"><h2>Earlier requests for {{$q.SubjectName}}</h2>{{if $d.Earlier}}<span class="n">{{len $d.Earlier}}</span>{{end}}</div>
+{{if $d.Earlier}}<table class="fixed"><thead><tr><th style="width:150px">Asked</th><th>Asks for</th><th style="width:130px">How long</th><th style="width:110px">Status</th></tr></thead><tbody>
+{{range $d.Earlier}}<tr class="link" data-href="/requests/{{.ID}}"><td class="nw"><a class="nm" href="/requests/{{.ID}}">{{dayOf .CreatedAt}}</a></td><td class="cut"><span class="tcell">{{if .KeepLonger}}<span class="muted">Keep</span>{{end}}{{.TargetDisplayName}}<span class="kw">{{.Target.Name}}</span></span></td><td class="nw">{{template "reqlength" .}}</td><td>{{template "status" .Status}}</td></tr>
+{{end}}</tbody></table>{{else}}<p class="empty">None.</p>{{end}}</section>
+
+<section class="ss">{{template "ssh" "Who decides"}}<p class="para">The owners of {{if $d.DomainID}}<a class="nm" href="/domains/{{$d.DomainID}}">{{$d.DomainName}}</a>{{else}}{{$d.DomainName}}{{end}} and the domains above it{{if gt $q.ApprovalsRequired 1}}; {{$q.ApprovalsRequired}} of them must approve{{end}}. Roles they delegate to may approve too.</p>
+{{template "managers" (dict "Managers" $d.Managers "Domain" $d.Domain)}}</section>
+
+{{else if eq $d.Tab "history"}}{{template "historytab" $d.History}}{{end}}
+</div>
+{{if and $d.CanDecide (eq $d.Tab "")}}<div class="sh-foot"><span class="muted">{{plural (sub $q.ApprovalsRequired $q.Approvals) "approval" "approvals"}} still needed</span><span class="grow"></span>
+<details class="menu up"><summary class="button">Reject</summary><div class="menu-list right pad"><form method="post" action="/requests/{{$q.ID}}/decision" class="rejectform">{{template "csrf" .}}<input type="hidden" name="decision" value="reject">
+<label for="reject-reason">Why not?</label><textarea id="reject-reason" name="reason" rows="3" maxlength="500" required placeholder="In a sentence"></textarea><div class="btnrow"><button class="dangerous">Reject</button></div></form></div></details>
+<form method="post" action="/requests/{{$q.ID}}/decision" id="approve">{{template "csrf" .}}<input type="hidden" name="decision" value="approve"><button class="primary" id="qa-ok">Approve</button></form></div>{{end}}
+{{template "foot" .}}{{end}}

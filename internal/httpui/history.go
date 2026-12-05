@@ -1,10 +1,12 @@
 package httpui
 
 import (
-	"context"
-	"net/http"
+	"html/template"
 	"net/url"
+	"regexp"
+	"sort"
 	"strconv"
+	"strings"
 
 	"grant/internal/application"
 )
@@ -23,24 +25,11 @@ type historyEventView struct {
 	IssuedBy *application.HistoryActor
 }
 
+// historyData is a page of an item's history. ActivityURL, for root owners,
+// opens Activity filtered by the item's name.
 type historyData struct {
-	Events  []historyEventView
-	FullURL string
-	NextURL string
-}
-
-type historyPageData struct {
-	Heading string
-	BackURL string
-	History historyData
-}
-
-func (u *UI) recentHistory(ctx context.Context, entityType, entityID, fullURL string) (historyData, error) {
-	result, err := u.app.ListEntityHistoryPage(ctx, entityType, entityID, application.Page{Limit: 10})
-	if err != nil {
-		return historyData{}, err
-	}
-	return historyData{Events: historyEventViews(result.Values), FullURL: fullURL}, nil
+	Events               []historyEventView
+	NextURL, ActivityURL string
 }
 
 func historyEventViews(events []application.HistoryEvent) []historyEventView {
@@ -104,60 +93,32 @@ func historyEntityURL(entity application.HistoryEntity) string {
 	}
 }
 
-func (u *UI) renderEntityHistory(w http.ResponseWriter, r *http.Request, entityType, entityID, heading, backURL, baseURL string) {
-	result, err := u.app.ListEntityHistoryPage(r.Context(), entityType, entityID, application.Page{
-		After: r.URL.Query().Get("after"), Limit: 50,
-	})
-	if err != nil {
-		u.appError(w, r, err, backURL)
-		return
+// summaryHTML is an event's summary with the names of the objects it involves
+// as links. Only whole names are linked: "bob" isn't found in "bobby".
+func summaryHTML(event historyEventView) template.HTML {
+	links := map[string]string{}
+	var names []string
+	for _, entity := range event.Entities {
+		if entity.URL != "" && entity.Name != "" && links[entity.Name] == "" {
+			links[entity.Name] = entity.URL
+			names = append(names, regexp.QuoteMeta(entity.Name))
+		}
 	}
-	history := historyData{Events: historyEventViews(result.Values)}
-	if result.HasMore && len(result.Values) > 0 {
-		history.NextURL = baseURL + "?after=" + url.QueryEscape(result.Values[len(result.Values)-1].UID)
+	text := event.Summary
+	if len(names) == 0 {
+		return template.HTML(template.HTMLEscapeString(text))
 	}
-	u.render(w, r, http.StatusOK, "history_page", page{
-		Title: "History for " + heading,
-		Data:  historyPageData{Heading: "History for " + heading, BackURL: backURL, History: history},
-	})
-}
-
-func (u *UI) userHistory(w http.ResponseWriter, r *http.Request) {
-	user, err := u.app.GetUser(r.Context(), r.PathValue("id"))
-	if err != nil {
-		u.appError(w, r, err, "/users")
-		return
+	sort.Slice(names, func(i, j int) bool { return len(names[i]) > len(names[j]) })
+	pattern := regexp.MustCompile(`(^|[^A-Za-z0-9_/-])(` + strings.Join(names, "|") + `)($|[^A-Za-z0-9_/-])`)
+	var out strings.Builder
+	last := 0
+	for _, m := range pattern.FindAllStringSubmatchIndex(text, -1) {
+		start, end := m[4], m[5]
+		out.WriteString(template.HTMLEscapeString(text[last:start]))
+		name := text[start:end]
+		out.WriteString(`<a class="nm" href="` + template.HTMLEscapeString(links[name]) + `">` + template.HTMLEscapeString(name) + `</a>`)
+		last = end
 	}
-	base := "/users/" + user.ID
-	u.renderEntityHistory(w, r, "user", user.ID, user.Username, base, base+"/history")
-}
-
-func (u *UI) groupHistory(w http.ResponseWriter, r *http.Request) {
-	group, err := u.app.GetGroup(r.Context(), r.PathValue("id"))
-	if err != nil {
-		u.appError(w, r, err, "/groups")
-		return
-	}
-	base := "/groups/" + group.ID
-	u.renderEntityHistory(w, r, "group", group.ID, group.Name, base, base+"/history")
-}
-
-func (u *UI) roleHistory(w http.ResponseWriter, r *http.Request) {
-	role, err := u.app.GetRole(r.Context(), r.PathValue("id"))
-	if err != nil {
-		u.appError(w, r, err, "/roles")
-		return
-	}
-	base := "/roles/" + role.ID
-	u.renderEntityHistory(w, r, "role", role.ID, role.Name, base, base+"/history")
-}
-
-func (u *UI) accessRequestHistory(w http.ResponseWriter, r *http.Request) {
-	request, err := u.app.FindAccessRequest(r.Context(), r.PathValue("id"))
-	if err != nil {
-		u.appError(w, r, err, "/requests")
-		return
-	}
-	base := "/requests/" + url.PathEscape(request.ID)
-	u.renderEntityHistory(w, r, "access_request", request.ID, request.ID, base, base+"/history")
+	out.WriteString(template.HTMLEscapeString(text[last:]))
+	return template.HTML(out.String())
 }

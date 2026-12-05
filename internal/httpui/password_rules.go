@@ -13,8 +13,8 @@ type passwordRulesData struct {
 	Revision                                 int64
 	MinimumLength, MaximumLength, ExpiryDays int
 	HistoryCount                             int
-	RequireSpecial                           bool
-	LDAPStatus, Message                      string
+	RequireMix, RequireSpecial               bool
+	LDAPStatus                               string
 }
 
 func newPasswordRulesData(v application.PersonPasswordPolicy) passwordRulesData {
@@ -23,7 +23,7 @@ func newPasswordRulesData(v application.PersonPasswordPolicy) passwordRulesData 
 		status = "pending"
 	}
 	return passwordRulesData{Revision: v.Revision, MinimumLength: v.MinimumLength, MaximumLength: v.MaximumLength,
-		ExpiryDays: (v.MaximumAgeSeconds + 86399) / 86400, HistoryCount: v.HistoryCount, RequireSpecial: v.RequireSpecial, LDAPStatus: status}
+		ExpiryDays: (v.MaximumAgeSeconds + 86399) / 86400, HistoryCount: v.HistoryCount, RequireMix: v.RequireMix, RequireSpecial: v.RequireSpecial, LDAPStatus: status}
 }
 
 func (u *UI) passwordRules(w http.ResponseWriter, r *http.Request) {
@@ -48,13 +48,12 @@ func (u *UI) passwordRulesSave(w http.ResponseWriter, r *http.Request) {
 		return value
 	}
 	minimum, days, history := number("minimum_length"), number("expiry_days"), number("history_count")
-	special := r.PostForm.Get("require_special") == "true"
+	mix, special := r.PostForm.Get("require_mix") == "true", r.PostForm.Get("require_special") == "true"
 	if err == nil && (days < 0 || days > 365) {
 		err = &application.AppError{Kind: application.KindValidation, Field: "expiry_days", Message: "expiry must be 0 (never) to 365 days"}
 	}
-	var saved application.PersonPasswordPolicy
 	if err == nil {
-		saved, err = u.app.SetPersonPasswordPolicy(r.Context(), rev, minimum, days*86400, history, special)
+		_, err = u.app.SetPersonPasswordPolicy(r.Context(), rev, minimum, days*86400, history, mix, special)
 	}
 	if err != nil {
 		current, readErr := u.app.PersonPasswordPolicy(r.Context())
@@ -63,11 +62,9 @@ func (u *UI) passwordRulesSave(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		data := newPasswordRulesData(current)
-		data.MinimumLength, data.ExpiryDays, data.HistoryCount, data.RequireSpecial = minimum, days, history, special
+		data.MinimumLength, data.ExpiryDays, data.HistoryCount, data.RequireMix, data.RequireSpecial = minimum, days, history, mix, special
 		u.render(w, r, statusFor(err), "password_rules", page{Title: "Password rules", Error: errorMessage(err), Data: data})
 		return
 	}
-	data := newPasswordRulesData(saved)
-	data.Message = "Saved. Grant applies the rules to LDAP within ten seconds; new passwords must follow them."
-	u.render(w, r, http.StatusOK, "password_rules", page{Title: "Password rules", Data: data})
+	u.done(w, r, "/settings/password-rules", "Saved. LDAP gets them within ten seconds; new passwords must follow them.")
 }

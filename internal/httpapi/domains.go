@@ -20,6 +20,8 @@ type createDomainBody struct {
 // domain. RetireContents also retires everything still inside; without it,
 // only an empty domain can be retired.
 type domainPatch struct {
+	DisplayName    optionalString `json:"display_name"`
+	Description    optionalString `json:"description"`
 	Status         optionalString `json:"status"`
 	RetireContents bool           `json:"retire_contents"`
 }
@@ -92,17 +94,36 @@ func (a *API) patchDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body domainPatch
-	if !decodeJSON(w, r, mergePatchMediaType, &body) || !rejectNulls(w, r, map[string]nullable{"status": body.Status}) {
+	if !decodeJSON(w, r, mergePatchMediaType, &body) ||
+		!rejectNulls(w, r, map[string]nullable{"status": body.Status, "display_name": body.DisplayName, "description": body.Description}) {
 		return
 	}
-	if !body.Status.Present {
-		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid-field", "Request validation failed", "status is required.",
-			[]fieldProblem{{Code: "required", Pointer: "/status", Detail: "status must be retired or active."}})
+	shown := body.DisplayName.Present || body.Description.Present
+	if body.Status.Present == shown {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid-field", "Request validation failed",
+			"Send status, or display_name and description, but not both.",
+			[]fieldProblem{{Code: "required", Pointer: "/status", Detail: "Change the status on its own."}})
 		return
 	}
-	value, err := a.app.SetDomainStatus(r.Context(), application.DomainStatus{
-		Path: r.PathValue("domain"), Status: body.Status.Value, RetireContents: body.RetireContents, ExpectedRevision: revision,
-	})
+	var value application.Domain
+	var err error
+	if shown {
+		var current application.Domain
+		if current, err = a.app.FindDomainByPath(r.Context(), r.PathValue("domain")); err == nil {
+			patch := application.DomainPatch{ID: current.ID, DisplayName: current.DisplayName, Description: current.Description, ExpectedRevision: revision}
+			if body.DisplayName.Present {
+				patch.DisplayName = body.DisplayName.Value
+			}
+			if body.Description.Present {
+				patch.Description = body.Description.Value
+			}
+			value, err = a.app.PatchDomain(r.Context(), patch)
+		}
+	} else {
+		value, err = a.app.SetDomainStatus(r.Context(), application.DomainStatus{
+			Path: r.PathValue("domain"), Status: body.Status.Value, RetireContents: body.RetireContents, ExpectedRevision: revision,
+		})
+	}
 	if err != nil {
 		a.writeError(w, r, err)
 		return

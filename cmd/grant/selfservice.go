@@ -47,9 +47,6 @@ func startSelfService(ctx context.Context, databaseURL string, settings *config.
 	if settings.SignIn.Method == signin.MethodOIDC {
 		service.ConfigureOIDC(selfServiceOIDC{signin.StartOIDCProvider(ctx, "selfservice_ui", settings.SignIn.OIDC)})
 	}
-	// Services and requests from My account follow management's rules but
-	// run on the selfservice pool and its timeouts.
-	service.ConfigureCatalog(catalog{management.WithPool(pool)})
 	if err = service.ConfigurePassword(writer); err != nil {
 		return stop, err
 	}
@@ -74,6 +71,11 @@ func startSelfService(ctx context.Context, databaseURL string, settings *config.
 	}
 	management.ConfigurePersonVerification(service)
 	management.ConfigurePersonOnboarding(service)
+	management.ConfigureAccessNotices(service)
+	// Services and requests from My account follow management's rules but
+	// run on the selfservice pool and its timeouts. WithPool copies
+	// management, so it comes after everything management is given.
+	service.ConfigureCatalog(catalog{management.WithPool(pool)})
 	mailPool, err := accounts.NewPool(ctx, databaseURL, 1)
 	if err != nil {
 		return stop, err
@@ -121,8 +123,12 @@ func startSelfService(ctx context.Context, databaseURL string, settings *config.
 // selfServiceOIDC hands selfservice the provider's answer in its own type.
 type selfServiceOIDC struct{ *signin.OIDCProvider }
 
+func (o selfServiceOIDC) AuthorizationURL(state, nonce, codeChallenge string) (string, error) {
+	return o.OIDCProvider.AuthorizationURL(state, nonce, codeChallenge, false)
+}
+
 func (o selfServiceOIDC) ExchangeAndVerify(ctx context.Context, code, verifier, nonce string, startedAt time.Time) (accounts.OIDCIdentity, error) {
-	identity, err := o.OIDCProvider.ExchangeAndVerify(ctx, code, verifier, nonce, startedAt)
+	identity, err := o.OIDCProvider.ExchangeAndVerify(ctx, code, verifier, nonce, startedAt, false)
 	return accounts.OIDCIdentity{Issuer: identity.Issuer, Subject: identity.Subject, Username: identity.Username}, err
 }
 

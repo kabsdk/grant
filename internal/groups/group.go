@@ -31,6 +31,9 @@ type Group struct {
 	// off for its members, so their mailbox alone can't set their password.
 	// Only root owners change it.
 	SelfServicePasswordReset bool
+	// TimeLimit is the longest anyone may have the group directly or
+	// through a request: 1w, 1m, 3m, 6m or 1y; empty for no limit.
+	TimeLimit string
 }
 
 func (g Group) Active() bool { return g.Status == "active" }

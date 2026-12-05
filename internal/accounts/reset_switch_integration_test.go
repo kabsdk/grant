@@ -3,6 +3,7 @@ package accounts
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"grant/internal/accountmail"
@@ -168,4 +169,39 @@ func TestLinksSentBeforeBlockingStopWorking(t *testing.T) {
 			t.Fatalf("unsent link not cancelled: %d", n)
 		}
 	})
+}
+
+// Email confirmed says Forgot password can use the address only when it can:
+// with reset on and no group turning it off for the person.
+func TestConfirmedEmailPromisesResetOnlyWhenItWorks(t *testing.T) {
+	f, store := recoverySetup(t)
+	ctx := context.Background()
+	open := func() string {
+		t.Helper()
+		mailSQL(t, f, `UPDATE account_security_state SET verified_email_version=NULL WHERE user_id=$1`, f.userID)
+		allowMail(t, f)
+		if err := f.service.SendEmailVerification(adminContext(), f.userID); err != nil {
+			t.Fatal(err)
+		}
+		var proof p.Secret
+		if did, err := store.Step(ctx, sendFunc(func(_ context.Context, m accountmail.Message) error {
+			proof = p.Secret(strings.TrimPrefix(m.Link, "https://accounts.example.test/email/confirm#token="))
+			return nil
+		})); err != nil || !did {
+			t.Fatal("dispatch:", did, err)
+		}
+		pre := f.preauth(t)
+		out, err := f.service.VerifyEmailFromLink(ctx, pre.Token, p.LimitedProof{Token: proof, BrowserContext: f.browser(pre.CSRFToken)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if got := open(); got != "verified_reset" {
+		t.Fatal("reset on:", got)
+	}
+	blockReset(t, f)
+	if got := open(); got != "verified" {
+		t.Fatal("reset off for the person:", got)
+	}
 }

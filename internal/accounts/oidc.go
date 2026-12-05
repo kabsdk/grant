@@ -94,9 +94,10 @@ func (s *Service) BeginOIDC(ctx context.Context, token p.Secret, browser p.Brows
 		}
 		err := tx.QueryRow(ctx, `INSERT INTO account_oidc_attempts(state_hash,purpose,sign_in_revision,oidc_attempt_version,expires_at,
 		 correlation_hash,initiating_session_id,nonce,pkce_verifier)
-		 SELECT $1,'sign_in',state.revision,state.oidc_attempt_version,LEAST(form.absolute_expires_at,clock_timestamp()+interval '10 minutes'),$2,form.id,$3,$4
+		 SELECT $1,'sign_in',state.revision,state.oidc_attempt_version,LEAST(form.absolute_expires_at,clock_timestamp()+make_interval(secs=>$7)),$2,form.id,$3,$4
 		 FROM account_sign_in_state state CROSS JOIN account_sessions form WHERE form.id=$5 AND state.revision=$6 RETURNING expires_at`,
-			digest(string(state)), digest(string(correlation)), string(nonce), string(verifier), form, s.revision).Scan(&expires)
+			digest(string(state)), digest(string(correlation)), string(nonce), string(verifier), form, s.revision,
+			accountstate.StepLifetime.Seconds()).Scan(&expires)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return denied("authentication_required")
 		}
@@ -151,7 +152,7 @@ func (s *Service) CompleteOIDC(ctx context.Context, correlation p.Secret, state,
 	}
 	var expires time.Time
 	var userID string
-	mismatch := false
+	mismatch, unlinkable := false, false
 	err = s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var current bool
 		if err := tx.QueryRow(ctx, `SELECT revision=$1 AND oidc_attempt_version=$2 AND revision=$3 FROM account_sign_in_state`,
@@ -189,11 +190,20 @@ func (s *Service) CompleteOIDC(ctx context.Context, correlation p.Secret, state,
 		}
 		switch {
 		case storedIssuer == "":
+			if allowed, err := accountstate.MayLinkOIDC(ctx, tx, userID); err != nil {
+				return err
+			} else if !allowed {
+				unlinkable = true
+				return denied("authentication_failed")
+			}
 			if _, err := tx.Exec(ctx, `UPDATE users SET oidc_issuer=$1,oidc_subject=$2,updated_at=transaction_timestamp() WHERE id=$3`,
 				identity.Issuer, identity.Subject, userID); err != nil {
 				return err
 			}
 			if err := s.event(ctx, tx, "oidc_identity.linked", userID, "", nil); err != nil {
+				return err
+			}
+			if _, err := s.QueueOIDCLinkedNotice(ctx, tx, userID); err != nil {
 				return err
 			}
 		case storedIssuer != identity.Issuer || storedSubject != identity.Subject:
@@ -218,14 +228,18 @@ func (s *Service) CompleteOIDC(ctx context.Context, correlation p.Secret, state,
 		var sessionID string
 		err = tx.QueryRow(ctx, `INSERT INTO account_sessions(token_hash,family,user_id,authentication_method,credential_version,authentication_version,
 		 lifecycle_version,sign_in_revision,idle_expires_at,absolute_expires_at)
-		 VALUES($1,'account',$2,'oidc',$3,$4,$5,$6,clock_timestamp()+interval '30 minutes',clock_timestamp()+interval '8 hours')
+		 VALUES($1,'account',$2,'oidc',$3,$4,$5,$6,clock_timestamp()+make_interval(secs=>$7),clock_timestamp()+make_interval(secs=>$8))
 		 RETURNING id::text,idle_expires_at`, digest(string(issued)), userID, security.CredentialVersion, security.AuthenticationVersion,
-			security.LifecycleVersion, s.revision).Scan(&sessionID, &expires)
+			security.LifecycleVersion, s.revision, accountstate.SessionIdle.Seconds(), accountstate.SessionAbsolute.Seconds()).Scan(&sessionID, &expires)
 		if err != nil {
 			return err
 		}
 		return s.event(ctx, tx, "account_session.created", userID, "", map[string]string{"session_id": sessionID, "method": "oidc"})
 	})
+	if unlinkable {
+		log.Printf("selfservice: single sign-on didn't link to user %s, who administers something; a root owner allows that with grant credentials allow-oidc-link", userID)
+		return nil, denied("authentication_failed")
+	}
 	if mismatch {
 		// Record the refusal after the transaction that noticed it rolled back.
 		subject := sha256.Sum256([]byte(identity.Subject))

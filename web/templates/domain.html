@@ -1,0 +1,44 @@
+{{/* A domain's page, one tab at a time. */}}
+{{define "domain_page"}}{{template "head" .}}{{$d := .Data}}{{$dom := $d.Domain}}{{$h := $d.Head}}{{$active := eq $dom.Status "active"}}
+<nav class="crumbs" aria-label="Way up">{{range $i, $c := $d.Crumbs}}{{if $i}}{{icon "chev" "sep"}}{{end}}<a href="{{$c.URL}}">{{$c.Label}}</a>{{end}}</nav>
+<div class="sh-head"><div class="sh-t"><span class="kindw">Domain</span><h1 data-recent data-main="{{$h.Title}}" data-sub="{{$h.Name}}" data-kind="Domain">{{$h.Title}}</h1><div class="idline">{{with $h.Name}}<code>{{.}}</code>{{end}}{{template "status" $dom.Status}}{{if $dom.Builtin}}{{template "builtin"}}{{end}}</div></div>
+{{template "itemacts" (dict "H" $h "CSRF" .CSRF)}}</div>
+{{if eq $dom.Path "ldap"}}<p class="lead dlead">Members of <code>g_ldap_reader</code> may read users and groups in the directory, never passwords. Grant alone writes there, so this domain holds nothing else.</p>
+{{else}}{{with $dom.Description}}<p class="lead dlead">{{.}}</p>{{end}}{{end}}
+<nav class="tabs" aria-label="{{$h.Title}}">{{range $h.Tabs}}<a href="{{.URL}}"{{if .On}} aria-current="page"{{end}}>{{.Label}}{{if .Count}}<span class="c{{if eq .Count "0"}} zero{{end}}">{{.Count}}</span>{{end}}</a>{{end}}</nav>
+<div class="sh-body">
+{{if eq $d.Tab "groups"}}<div class="subbar"><form method="get" action="{{$d.Base}}/groups" data-live role="search">{{template "searchfield" (dict "Value" $d.Query "Label" "Filter groups")}}</form><span class="grow"></span>{{template "foldall"}}</div>
+<div id="lt" data-live-part><table class="fixed tree bydom"{{if $d.Query}} data-filtering{{end}}><thead><tr><th style="width:clamp(320px,40%,520px)">Group</th><th>Display name</th><th class="num" style="width:110px">Members</th></tr></thead><tbody>
+{{range $d.Tree}}{{if .Domain}}{{template "domrow" (dict "Top" .Top "Folded" .Folded "Parent" .Parent "Cols" 3 "Depth" .Depth "HasKids" .HasKids "Key" .Key "Open" .Open "Domain" .Domain "Summary" .Summary)}}
+{{else}}{{template "catalogrow" (dict "Folded" .Folded "Parent" .Parent "Depth" .Depth "Item" .Item "Path" "groups")}}
+{{end}}{{else}}<tr><td colspan="3" class="muted">{{if $d.Query}}No group matches.{{else}}No groups in this domain.{{end}}</td></tr>{{end}}</tbody></table></div>
+
+{{else if eq $d.Tab "roles"}}{{if $d.Catalog}}<table class="fixed"><thead><tr><th style="width:clamp(320px,40%,520px)">Role</th><th>Display name</th><th class="num" style="width:110px">Members</th></tr></thead><tbody>
+{{range $d.Catalog}}<tr class="link" data-href="/roles/{{.Name}}"><td class="cut"><span class="tcell"><a class="nm" href="/roles/{{.Name}}">{{wbr .Name}}</a>{{if .Builtin}}{{template "builtin"}}{{end}}{{template "pill" .Status}}</span></td><td class="dsp">{{.DisplayName}}</td><td class="num">{{if .Everyone}}Everyone{{else if .Members}}{{.Members}}{{else}}{{template "none"}}{{end}}</td></tr>
+{{end}}</tbody></table>{{else}}<p class="empty">No roles in this domain.</p>{{end}}
+
+{{else if eq $d.Tab "accounts"}}{{if $d.Accounts}}<table class="fixed"><thead><tr><th style="width:clamp(320px,40%,520px)">Username</th><th>Name</th><th class="num" style="width:110px">Groups</th></tr></thead><tbody>
+{{range $d.Accounts}}<tr class="link" data-href="/users/{{.Username}}"><td class="cut"><span class="tcell"><a class="nm" href="/users/{{.Username}}">{{wbr .Username}}</a>{{template "pill" .Status}}</span></td><td class="dsp">{{if ne .DisplayName .Username}}{{.DisplayName}}{{end}}</td><td class="num">{{.Groups}}</td></tr>
+{{end}}</tbody></table>{{else}}<p class="empty">No service accounts in this domain.</p>{{end}}
+
+{{else if eq $d.Tab "services"}}{{template "servicetable" (dict "Rows" $d.Services "Empty" "No services in this domain." "InDomain" true)}}
+
+{{else if eq $d.Tab "subdomains"}}{{if $d.Subs}}<table class="fixed"><thead><tr><th style="width:30%">Domain</th><th style="width:20%">Name</th><th class="num">Groups</th><th class="num">Roles</th><th class="num">Services</th><th class="num">Subdomains</th></tr></thead><tbody>
+{{range $d.Subs}}<tr class="link" data-href="/domains/{{.ID}}"><td class="cut"><span class="tcell"><a class="nm" href="/domains/{{.ID}}">{{.DisplayName}}</a>{{template "pill" .Status}}</span></td><td class="cut"><code class="muted">{{.Name}}</code></td><td class="num">{{if .Groups}}{{.Groups}}{{else}}{{template "none"}}{{end}}</td><td class="num">{{if .Roles}}{{.Roles}}{{else}}{{template "none"}}{{end}}</td><td class="num">{{if .Services}}{{.Services}}{{else}}{{template "none"}}{{end}}</td><td class="num">{{if .Sub}}{{.Sub}}{{else}}{{template "none"}}{{end}}</td></tr>
+{{end}}</tbody></table>{{else}}<p class="empty">No subdomains.</p>{{end}}
+
+{{else if eq $d.Tab "owners"}}<div class="subbar"><span class="muted">Owners run this domain and every domain below it.</span><span class="grow"></span>{{if and $active $d.Parent.manage_owners}}<form class="addrow" method="post" action="/domains/{{$dom.ID}}/owners/add">{{template "csrf" .}}<input type="text" name="username" data-suggest="person" placeholder="Username" aria-label="Owner to add" autocomplete="off" required><button class="small">{{icon "plus"}}Add owner</button></form>{{end}}</div>
+{{if $d.Managers}}<table class="fixed"><thead><tr><th style="width:24%">Owner</th><th>Name</th><th style="width:30%">Owns</th><th class="act" style="width:96px"></th></tr></thead><tbody>
+{{range $d.Managers}}<tr class="link" data-href="/users/{{.Username}}"><td class="cut"><a class="nm" href="/users/{{.Username}}">{{.Username}}</a></td><td class="cut">{{.DisplayName}}</td><td class="cut">{{if eq .Domain $dom.Path}}This domain{{else}}<span class="inl"><span class="muted">Through</span><a class="nm" href="/domains/{{.DomainID}}">{{.DomainName}}</a></span>{{end}}</td>
+<td class="act">{{if and (eq .Domain $dom.Path) (ne .Username "administrator") $d.Parent.manage_owners}}<form method="post" action="/domains/{{$dom.ID}}/owners/{{.Username}}/remove">{{template "csrf" $}}<button class="rowact" data-confirm="Remove {{.Username}} as owner of {{$dom.DisplayName}}?">Remove</button></form>{{end}}</td></tr>
+{{end}}</tbody></table>{{else}}<p class="empty">No owners.</p>{{end}}
+
+{{else if eq $d.Tab "delegations"}}<div class="subbar"><span class="muted">A delegation lets a role's holders do some owner work here.</span><span class="grow"></span>{{if and $active .Can.delegate}}<a class="button small" href="/domains/{{$dom.ID}}/delegations/new">{{icon "plus"}}Add delegation</a>{{end}}</div>
+{{range $d.Delegations}}<div class="deleg"><dl class="facts"><dt>Holders</dt><dd><span class="inl">Everyone with<a class="nm" href="/roles/{{.Role}}">{{.Role}}</a></span></dd>
+<dt>May</dt><dd>{{range .Actions}}<div>{{actionLabel .}}</div>{{end}}</dd><dt>Only on</dt><dd>{{if .Targets}}<span class="inl">{{range .Targets}}<a class="nm" href="/{{.Type}}s/{{.Name}}">{{.Name}}</a>{{end}}</span>{{else}}<span class="muted">Everything here and below</span>{{end}}</dd>
+{{with .Description}}<dt>Why</dt><dd>{{.}}</dd>{{end}}</dl>{{if $.Can.delegate}}<form method="post" action="/delegations/{{.ID}}/end" class="deleg-end">{{template "csrf" $}}<button class="small" data-confirm="End this delegation? Holders of {{.Role}} lose what it lets them do.">End</button></form>{{end}}</div>
+{{else}}<p class="empty">None.</p>{{end}}
+
+{{else if eq $d.Tab "history"}}{{template "historytab" $d.History}}{{end}}
+</div>
+{{template "foot" .}}{{end}}

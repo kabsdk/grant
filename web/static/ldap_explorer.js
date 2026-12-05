@@ -1,9 +1,12 @@
+// The directory explorer: choosing an entry in the tree shows it on the right,
+// the filter narrows the tree, and a value that names another entry leads to it.
 (() => {
   const browser = document.querySelector("[data-ldap-browser]");
   if (!browser) return;
 
   const entries = [...browser.querySelectorAll("[data-ldap-target]")];
   const panels = [...browser.querySelectorAll("[data-ldap-panel]")];
+  const byDN = new Map(entries.map((entry) => [entry.dataset.dn.toLowerCase(), entry]));
   const filter = browser.querySelector("[data-ldap-filter]");
   const filterStatus = browser.querySelector("[data-ldap-filter-status]");
 
@@ -11,7 +14,7 @@
     const panelID = entry.dataset.ldapTarget;
     entries.forEach((candidate) => {
       const selected = candidate === entry;
-      candidate.classList.toggle("is-selected", selected);
+      candidate.classList.toggle("on", selected);
       if (selected) candidate.setAttribute("aria-current", "true");
       else candidate.removeAttribute("aria-current");
     });
@@ -19,11 +22,33 @@
     if (updateLocation) history.replaceState(null, "", `#${panelID}`);
   }
 
+  // Shows an entry that the tree may have folded or filtered away.
+  function reveal(entry) {
+    for (let item = entry.closest("[data-ldap-tree-item]"); item; item = item.parentElement.closest("[data-ldap-tree-item]")) {
+      item.hidden = false;
+      const branch = item.querySelector(":scope > details");
+      if (branch && item !== entry.closest("[data-ldap-tree-item]")) branch.open = true;
+    }
+    entry.scrollIntoView({ block: "nearest" });
+  }
+
   entries.forEach((entry) => entry.addEventListener("click", () => selectEntry(entry)));
+
+  // Values such as member and memberOf name other entries: they lead there.
+  browser.querySelectorAll(".vals code").forEach((code) => {
+    const target = byDN.get(code.textContent.toLowerCase());
+    if (!target) return;
+    const link = document.createElement("button");
+    link.type = "button";
+    link.className = "link val";
+    link.textContent = code.textContent;
+    link.addEventListener("click", () => { selectEntry(target); reveal(target); });
+    code.replaceWith(link);
+  });
 
   const requestedPanel = window.location.hash.slice(1);
   const requestedEntry = requestedPanel && entries.find((entry) => entry.dataset.ldapTarget === requestedPanel);
-  if (requestedEntry) selectEntry(requestedEntry, false);
+  if (requestedEntry) { selectEntry(requestedEntry, false); reveal(requestedEntry); }
 
   if (!filter) return;
   const treeItems = [...browser.querySelectorAll("[data-ldap-tree-item]")];

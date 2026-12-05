@@ -75,14 +75,14 @@ func TestServicesOfferRequestableRolesTheirOwnersAllow(t *testing.T) {
 	if got := state(); got != "available" {
 		t.Fatal("before requesting:", got)
 	}
-	request, err := f.app.RequestServiceRole(ctx, personID, service.ID, matrixUser.ID)
+	request, err := f.app.RequestServiceRole(ctx, personID, service.ID, matrixUser.ID, "3m", "")
 	if err != nil || request.SubjectUsername != "erin" || request.RequesterUsername != "erin" {
 		t.Fatal("request:", request, err)
 	}
 	if got := state(); got != "pending" {
 		t.Fatal("after requesting:", got)
 	}
-	if _, err = f.app.RequestServiceRole(ctx, personID, service.ID, matrixUser.ID); !application.IsKind(err, application.KindConflict) {
+	if _, err = f.app.RequestServiceRole(ctx, personID, service.ID, matrixUser.ID, "3m", ""); !application.IsKind(err, application.KindConflict) {
 		t.Fatal("duplicate request:", err)
 	}
 	if err = f.app.WithdrawServiceRequest(ctx, ownerID, request.ID); !application.IsKind(err, application.KindNotFound) {
@@ -94,7 +94,7 @@ func TestServicesOfferRequestableRolesTheirOwnersAllow(t *testing.T) {
 	if got := state(); got != "available" {
 		t.Fatal("after withdrawing:", got)
 	}
-	request, err = f.app.RequestServiceRole(ctx, personID, service.ID, matrixUser.ID)
+	request, err = f.app.RequestServiceRole(ctx, personID, service.ID, matrixUser.ID, "3m", "")
 	mustAllow(t, "request again", err)
 	if _, _, err = f.app.DecideAccessRequest(ctx, application.DecideAccessRequest{RequestID: request.ID, ApproverUserID: ownerID, Decision: "approve"}); err != nil {
 		t.Fatal("approve:", err)
@@ -104,7 +104,7 @@ func TestServicesOfferRequestableRolesTheirOwnersAllow(t *testing.T) {
 	}
 	platform, err := f.app.FindRoleByName(ctx, "r_platform")
 	mustAllow(t, "find role", err)
-	if _, err = f.app.RequestServiceRole(ctx, personID, service.ID, platform.ID); !application.IsKind(err, application.KindNotFound) {
+	if _, err = f.app.RequestServiceRole(ctx, personID, service.ID, platform.ID, "3m", ""); !application.IsKind(err, application.KindNotFound) {
 		t.Fatal("requested a role the service does not offer:", err)
 	}
 
@@ -123,7 +123,7 @@ func TestServicesOfferRequestableRolesTheirOwnersAllow(t *testing.T) {
 	if got := state(); got != "hidden" {
 		t.Fatal("disabled service shown:", got)
 	}
-	if _, err = f.app.RequestServiceRole(ctx, personID, service.ID, guest.ID); !application.IsKind(err, application.KindNotFound) {
+	if _, err = f.app.RequestServiceRole(ctx, personID, service.ID, guest.ID, "3m", ""); !application.IsKind(err, application.KindNotFound) {
 		t.Fatal("request through a disabled service:", err)
 	}
 	service, err = f.app.PatchService(owner, application.ServicePatch{ID: service.ID, Status: ptr("active"), ExpectedRevision: service.Revision})
@@ -202,16 +202,30 @@ func TestServicesShowAccessAlreadyHeldAnotherWay(t *testing.T) {
 		if got := states(userID); got["r_chat_user"] != "held" || got["r_chat_guest"] != "available" {
 			t.Fatalf("%s sees %v", name, got)
 		}
-		if _, err := f.app.RequestServiceRole(ctx, userID, service.ID, chatUser); !application.IsKind(err, application.KindConflict) {
+		if _, err := f.app.RequestServiceRole(ctx, userID, service.ID, chatUser, "3m", ""); !application.IsKind(err, application.KindConflict) {
 			t.Fatalf("%s requested access they have: %v", name, err)
 		}
 	}
 	if got := states(newcomer); got["r_chat_user"] != "available" {
 		t.Fatal("newcomer sees", got)
 	}
-	_, err = f.app.RequestServiceRole(ctx, newcomer, service.ID, chatUser)
+	// Each says what it comes through: what the person holds directly.
+	for userID, want := range map[string]string{member: "group g_chat_user", admin: "group g_chat_admin", holder: "role r_chat_bundle"} {
+		values, err := f.app.PersonServices(ctx, userID)
+		mustAllow(t, "services", err)
+		for _, role := range values[0].Roles {
+			if role.Name == "r_chat_user" && (role.Through == nil || role.Through.Kind+" "+role.Through.Name != want) {
+				t.Fatalf("r_chat_user comes through %+v, want %s", role.Through, want)
+			}
+		}
+		held, err := f.app.PersonAccess(ctx, userID)
+		if err != nil || len(held) != 1 || held[0].Kind+" "+held[0].Name != want {
+			t.Fatalf("holds %+v, want %s: %v", held, want, err)
+		}
+	}
+	_, err = f.app.RequestServiceRole(ctx, newcomer, service.ID, chatUser, "3m", "")
 	mustAllow(t, "newcomer requests", err)
-	_, err = f.app.RequestServiceRole(ctx, member, service.ID, guest)
+	_, err = f.app.RequestServiceRole(ctx, member, service.ID, guest, "3m", "")
 	mustAllow(t, "request a role that gives nothing yet", err)
 }
 
@@ -284,7 +298,7 @@ func TestServicesOfferOnlyRolesFromTheirDomainOrBelow(t *testing.T) {
 			t.Fatal("role outside the domain shown:", value.Roles)
 		}
 	}
-	if _, err := f.app.RequestServiceRole(ctx, person, kube.ID, reader.ID); !application.IsKind(err, application.KindNotFound) {
+	if _, err := f.app.RequestServiceRole(ctx, person, kube.ID, reader.ID, "3m", ""); !application.IsKind(err, application.KindNotFound) {
 		t.Fatal("requested a role outside the service's domain:", err)
 	}
 }
@@ -395,7 +409,7 @@ func TestServicesOfferADelegatingRoleToPeopleWhoOnlyHaveItsGroups(t *testing.T) 
 	if got := state(); got != "available" {
 		t.Fatal("a member who lacks the delegation sees", got)
 	}
-	request, err := f.app.RequestServiceRole(ctx, memberID, service.ID, moderator.ID)
+	request, err := f.app.RequestServiceRole(ctx, memberID, service.ID, moderator.ID, "3m", "")
 	mustAllow(t, "request the role", err)
 	if _, _, err = f.app.DecideAccessRequest(ctx, application.DecideAccessRequest{RequestID: request.ID, ApproverUserID: ownerID, Decision: "approve"}); err != nil {
 		t.Fatal("approve:", err)
@@ -427,7 +441,7 @@ func TestCatalogOnTheSelfServicePoolLeavesManagementItsConnections(t *testing.T)
 	if _, err := catalog.PersonServices(ctx, personID); err != nil {
 		t.Fatal("list:", err)
 	}
-	request, err := catalog.RequestServiceRole(ctx, personID, service.ID, roleID)
+	request, err := catalog.RequestServiceRole(ctx, personID, service.ID, roleID, "1m", "")
 	mustAllow(t, "request", err)
 	mustAllow(t, "withdraw", catalog.WithdrawServiceRequest(ctx, personID, request.ID))
 	if used := f.pool.Stat().AcquireCount() - before; used != 0 {
@@ -467,7 +481,7 @@ func TestCatalogOnTheSelfServicePoolLeavesManagementItsConnections(t *testing.T)
 // A person's requests stay listed, and withdrawable, after the service they
 // came through is disabled. Someone else's request for them is listed but
 // only its requester may withdraw it.
-func TestPersonRequestsOutliveTheirService(t *testing.T) {
+func TestRequestsOutliveTheirService(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	adminID := bootstrapApprover(t, f)
@@ -476,7 +490,7 @@ func TestPersonRequestsOutliveTheirService(t *testing.T) {
 	service, err := f.app.CreateService(ctx, application.CreateService{Name: "chat", DisplayName: "Chat"})
 	mustAllow(t, "create service", err)
 	mustAllow(t, "offer", second(f.app.AddServiceRole(ctx, application.ServiceRoleCommand{ServiceID: service.ID, RoleName: "r_chat"})))
-	own, err := f.app.RequestServiceRole(ctx, personID, service.ID, roleID)
+	own, err := f.app.RequestServiceRole(ctx, personID, service.ID, roleID, "3m", "")
 	mustAllow(t, "request", err)
 	forThem := requestAccess(t, f.app, adminID, "chat_member", "role", "r_chat_admin")
 	if service, err = f.app.GetService(ctx, service.ID); err != nil {
@@ -488,28 +502,27 @@ func TestPersonRequestsOutliveTheirService(t *testing.T) {
 		t.Fatal("disabled service listed:", values, err)
 	}
 
-	requests := func() map[string]application.PersonRequest {
+	listed, _, err := f.app.ListRequests(ctx, personID, application.RequestFilter{View: "pending", SubjectID: personID, Limit: 10})
+	if err != nil || len(listed) != 2 {
+		t.Fatal("their requests:", listed, err)
+	}
+	view := func(id string) application.RequestView {
 		t.Helper()
-		values, err := f.app.PersonRequests(ctx, personID)
+		v, err := f.app.RequestView(ctx, personID, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		out := map[string]application.PersonRequest{}
-		for _, value := range values {
-			out[value.ID] = value
-		}
-		return out
+		return v
 	}
-	got := requests()
-	if r := got[own.ID]; r.Status != "pending" || !r.Withdrawable || r.Target != "r_chat" {
-		t.Fatalf("own request: %+v", r)
+	if v := view(own.ID); v.Request.Status != "pending" || !v.CanWithdraw || v.Request.Target.Name != "r_chat" {
+		t.Fatalf("own request: %+v", v)
 	}
-	if r := got[forThem.ID]; r.Status != "pending" || r.Withdrawable {
-		t.Fatalf("someone else's request: %+v", r)
+	if v := view(forThem.ID); v.Request.Status != "pending" || v.CanWithdraw {
+		t.Fatalf("someone else's request: %+v", v)
 	}
 	mustAllow(t, "withdraw", f.app.WithdrawServiceRequest(ctx, personID, own.ID))
-	if r := requests()[own.ID]; r.Status != "cancelled" || r.Withdrawable || r.ResolvedAt == nil {
-		t.Fatalf("after withdrawing: %+v", r)
+	if v := view(own.ID); v.Request.Status != "cancelled" || v.CanWithdraw || v.Request.ResolvedAt == nil {
+		t.Fatalf("after withdrawing: %+v", v)
 	}
 	if err := f.app.WithdrawServiceRequest(ctx, personID, forThem.ID); !application.IsKind(err, application.KindNotFound) {
 		t.Fatal("withdrew someone else's request:", err)

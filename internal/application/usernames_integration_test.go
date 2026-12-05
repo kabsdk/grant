@@ -40,7 +40,7 @@ func TestPasswordSignInIgnoresTheUsernamesCase(t *testing.T) {
 	if err := f.app.ConfigureSignIn(ctx, application.SignInLDAP, verifier, nil); err != nil {
 		t.Fatal(err)
 	}
-	session, err := f.app.LoginPassword(ctx, " Alice ", "alice password")
+	session, err := f.app.SignIn(ctx, application.PasswordAttempt{Username: " Alice ", Password: "alice password"})
 	if err != nil {
 		t.Fatal(err)
 	}

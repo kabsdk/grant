@@ -57,7 +57,7 @@ func (s *Service) refuseRecovery(ctx context.Context, lease *accountstate.Lease,
 		if len(blockers) == 0 {
 			return denied("state_changed")
 		}
-		allowed, err := budget(ctx, tx, "recovery_identifier", j.username, 1, 86400)
+		allowed, _, err := budget(ctx, tx, "recovery_identifier", j.username, 1, 86400)
 		if err != nil {
 			return err
 		}
@@ -86,8 +86,8 @@ func (s *Service) queueNotice(ctx context.Context, tx pgx.Tx, uid string, state 
 	var workflow string
 	var expires time.Time
 	err := tx.QueryRow(ctx, `INSERT INTO account_workflows(user_id,purpose,state,email_version,credential_version,recovery_version,lifecycle_version,previous_email,made_by,expires_at,ended_at)
-		VALUES($1,'notice','completed',$2,$3,$4,$5,$6,NULLIF($7,'')::uuid,clock_timestamp()+interval '24 hours',clock_timestamp()) RETURNING id::text,expires_at`,
-		uid, state.EmailVersion, state.CredentialVersion, state.RecoveryVersion, state.LifecycleVersion, email, madeBy).Scan(&workflow, &expires)
+		VALUES($1,'notice','completed',$2,$3,$4,$5,$6,NULLIF($7,'')::uuid,clock_timestamp()+make_interval(secs=>$8),clock_timestamp()) RETURNING id::text,expires_at`,
+		uid, state.EmailVersion, state.CredentialVersion, state.RecoveryVersion, state.LifecycleVersion, email, madeBy, accountstate.LinkLifetime.Seconds()).Scan(&workflow, &expires)
 	if err != nil {
 		return "", err
 	}

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -109,7 +111,9 @@ func (p *OIDCProvider) discover(ctx context.Context) error {
 	return nil
 }
 
-func (p *OIDCProvider) AuthorizationURL(state, nonce, codeChallenge string) (string, error) {
+// AuthorizationURL sends the person to the provider. fresh, or force_login,
+// asks it to sign them in again whatever it remembers.
+func (p *OIDCProvider) AuthorizationURL(state, nonce, codeChallenge string, fresh bool) (string, error) {
 	endpoints := p.endpoints.Load()
 	if endpoints == nil {
 		return "", ErrOIDCUnreachable
@@ -119,7 +123,10 @@ func (p *OIDCProvider) AuthorizationURL(state, nonce, codeChallenge string) (str
 		oauth2.SetAuthURLParam("code_challenge", codeChallenge),
 		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
 	}
-	if p.forceLogin {
+	if len(p.config.RequiredACR) > 0 {
+		options = append(options, oauth2.SetAuthURLParam("acr_values", strings.Join(p.config.RequiredACR, " ")))
+	}
+	if p.forceLogin || fresh {
 		// Both ask the provider to sign the person in again; max_age also
 		// makes it report auth_time, which ExchangeAndVerify checks.
 		options = append(options, oauth2.SetAuthURLParam("prompt", "login"), oauth2.SetAuthURLParam("max_age", "0"))
@@ -128,8 +135,9 @@ func (p *OIDCProvider) AuthorizationURL(state, nonce, codeChallenge string) (str
 }
 
 // ExchangeAndVerify redeems code for the sign-in attempt started at
-// startedAt and returns who signed in.
-func (p *OIDCProvider) ExchangeAndVerify(ctx context.Context, code, verifier, expectedNonce string, startedAt time.Time) (application.OIDCIdentity, error) {
+// startedAt and returns who signed in. With fresh, or force_login, it refuses
+// an earlier sign-in the provider reused.
+func (p *OIDCProvider) ExchangeAndVerify(ctx context.Context, code, verifier, expectedNonce string, startedAt time.Time, fresh bool) (application.OIDCIdentity, error) {
 	endpoints := p.endpoints.Load()
 	if endpoints == nil {
 		return application.OIDCIdentity{}, ErrOIDCUnreachable
@@ -178,7 +186,7 @@ func (p *OIDCProvider) ExchangeAndVerify(ctx context.Context, code, verifier, ex
 			return application.OIDCIdentity{}, errors.New("ID token authorized party does not match the client ID")
 		}
 	}
-	if p.forceLogin {
+	if p.forceLogin || fresh {
 		// A provider may ignore prompt=login, so check that the person
 		// really signed in during this attempt.
 		var authTime int64
@@ -189,9 +197,19 @@ func (p *OIDCProvider) ExchangeAndVerify(ctx context.Context, code, verifier, ex
 			return application.OIDCIdentity{}, errors.New("the provider reused an earlier sign-in although force_login asked for a fresh one")
 		}
 	}
+	if len(p.config.RequiredACR) > 0 {
+		// acr_values is only a request; the ID token says what happened.
+		acr, err := stringClaim("acr")
+		if err != nil {
+			return application.OIDCIdentity{}, fmt.Errorf("required_acr is set: %w", err)
+		}
+		if !slices.Contains(p.config.RequiredACR, acr) {
+			return application.OIDCIdentity{}, fmt.Errorf("the provider signed the person in with acr %q, which required_acr doesn't list", acr)
+		}
+	}
 	username, err := stringClaim(p.usernameClaim)
 	if err != nil {
 		return application.OIDCIdentity{}, err
 	}
-	return application.OIDCIdentity{Issuer: idToken.Issuer, Subject: idToken.Subject, Username: username}, nil
+	return application.OIDCIdentity{Issuer: idToken.Issuer, Subject: idToken.Subject, Username: username, Fresh: p.forceLogin || fresh}, nil
 }

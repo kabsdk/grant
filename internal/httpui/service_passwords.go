@@ -24,6 +24,9 @@ func (u *UI) servicePasswordShow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	shown, err := u.app.ShowServicePassword(r.Context(), user.Username)
+	if u.confirmFirst(w, r, err, "/users/"+user.ID) {
+		return
+	}
 	if err != nil {
 		u.appError(w, r, err, "/users/"+user.ID)
 		return
@@ -61,14 +64,10 @@ func (u *UI) servicePasswordChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := u.app.ChangeServicePassword(r.Context(), user.Username); err != nil {
-		u.appError(w, r, err, "/users/"+user.ID)
+		u.appError(w, r, err, "/users/"+user.ID+"/password")
 		return
 	}
-	http.Redirect(w, r, "/users/"+user.ID, http.StatusSeeOther)
-}
-
-type noticeData struct {
-	Heading, Message, BackURL, BackLabel string
+	u.done(w, r, "/users/"+user.ID+"/password", "Made a new password. LDAP gets it at the next sync.")
 }
 
 // passwordReset emails the person a link to set a new password. Only they
@@ -102,6 +101,9 @@ func (u *UI) resetLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	made, err := u.app.MakePasswordResetLink(r.Context(), user.Username)
+	if u.confirmFirst(w, r, err, "/users/"+user.ID) {
+		return
+	}
 	if err != nil {
 		u.appError(w, r, err, "/users/"+user.ID)
 		return
@@ -113,7 +115,7 @@ func (u *UI) resetLink(w http.ResponseWriter, r *http.Request) {
 
 // emailVerification asks the person to sign in and confirm their address.
 func (u *UI) emailVerification(w http.ResponseWriter, r *http.Request) {
-	u.accountEmail(w, r, "Verification email sent", func(username string) (application.AccountEmail, error) {
+	u.accountEmail(w, r, "Confirmation email sent", func(username string) (application.AccountEmail, error) {
 		return u.app.SendEmailVerification(r.Context(), username)
 	}, func(sent application.AccountEmail) string {
 		return "Grant is emailing " + sent.Username + " a link to verify " + sent.Email +
@@ -135,6 +137,5 @@ func (u *UI) accountEmail(w http.ResponseWriter, r *http.Request, heading string
 		u.appError(w, r, err, "/users/"+user.ID)
 		return
 	}
-	u.render(w, r, http.StatusOK, "notice", page{Title: heading, Data: noticeData{
-		Heading: heading, Message: message(sent), BackURL: "/users/" + user.ID, BackLabel: "Back to " + sent.Username}})
+	u.done(w, r, "/users/"+user.ID+"/password", message(sent))
 }

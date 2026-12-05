@@ -1,0 +1,15 @@
+{{/* Every change in Grant, newest first, for root owners. The counts in When and What heed the filter and the person. */}}
+{{define "activity"}}{{template "head" .}}{{$d := .Data}}
+<div class="tb"><div class="tb-t"><h1>Activity</h1><span class="tb-n" id="count" data-live-part>{{$d.Total}}</span></div>
+<form class="tb-tools" method="get" action="/activity" data-live role="search">{{template "searchfield" (dict "Value" $d.Text "Label" "Filter by name")}}
+<select name="when" id="when" aria-label="When" data-live-part>{{range $d.Windows}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}} ({{.Count}})</option>{{end}}</select>
+<select name="kind" id="kind" aria-label="What" data-live-part>{{range $d.Kinds}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}} ({{.Count}})</option>{{end}}</select>
+<input type="text" name="by" value="{{$d.Actor}}" data-suggest="user" placeholder="By anyone" aria-label="By" autocomplete="off"></form></div>
+{{if $d.ShowMail}}{{$m := $d.Mail}}<div class="panel pad" id="mail" data-live-part><div class="ss-h"><h2>Email</h2><span class="n">{{if or $m.Waiting $m.GaveUp}}{{if $m.Waiting}}{{$m.Waiting}} waiting{{end}}{{if and $m.Waiting $m.GaveUp}} · {{end}}{{if $m.GaveUp}}{{$m.GaveUp}} given up in the last 7 days{{end}}{{else}}Nothing waiting; nothing given up in the last 7 days{{end}}</span></div>
+{{if $m.Problems}}<table class="fixed"><thead><tr><th style="width:170px">Queued</th><th style="width:16%">To</th><th style="width:18%">Email</th><th class="num" style="width:70px">Tries</th><th>Why</th><th style="width:150px">Next try</th></tr></thead><tbody>
+{{range $m.Problems}}<tr><td>{{stamp .At}}</td><td class="cut"><a class="nm" href="/users/{{.Username}}">{{.Username}}</a></td><td class="cut">{{.Purpose}}</td><td class="num">{{.Attempts}}</td><td>{{if .Error}}<details class="ev"><summary>{{mailReason .Error}}</summary><code class="wrap">{{.Error}}</code></details>{{else}}{{template "none"}}{{end}}</td><td>{{with .NextAttempt}}{{clockTime .}}{{else}}<span class="pill err">Gave up</span>{{end}}</td></tr>
+{{end}}</tbody></table>{{end}}</div>{{end}}
+<div class="panel" id="lt" data-live-part>{{if $d.Events}}<table class="fixed hist">{{template "histhead"}}<tbody>
+{{template "histrows" $d.Events}}</tbody></table>{{template "pager" $d.Pager}}
+{{else}}<p class="empty">{{if $d.Filtered}}Nothing matches.{{else}}Nothing changed then.{{end}}</p>{{end}}</div>
+{{template "foot" .}}{{end}}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"grant/internal/profile"
@@ -80,6 +81,32 @@ func (s *Service) assignPOSIXID(ctx context.Context, tx pgx.Tx, kind string, exp
 	return value, nil
 }
 
+// RaisePOSIXCounters moves the counters above the highest of uids and gids,
+// numbers the directory holds, that lie in the range: after an older database
+// is restored, numbers given out since are in the directory and on disk, and
+// must not be given again. A number outside the range, such as a system
+// account's, doesn't count. It returns those highest numbers and whether
+// either counter moved.
+func (s *Service) RaisePOSIXCounters(ctx context.Context, uids, gids []int) (uid, gid int, raised bool, err error) {
+	highest := func(numbers []int) int {
+		out := 0
+		for _, n := range numbers {
+			if n >= s.posixRange.Minimum && n <= s.posixRange.Maximum {
+				out = max(out, n)
+			}
+		}
+		return out
+	}
+	uid, gid = highest(uids), highest(gids)
+	tag, err := s.pool.Exec(ctx, `UPDATE posix_id_counters counter SET last_value=highest.value
+		FROM (VALUES('uid',$1::integer),('gid',$2::integer)) highest(kind,value)
+		WHERE counter.kind=highest.kind AND highest.value>counter.last_value`, uid, gid)
+	if err != nil {
+		return uid, gid, false, databaseError(err, "UID and GID counters")
+	}
+	return uid, gid, tag.RowsAffected() > 0, nil
+}
+
 func validatePOSIXID(field string, value int) error {
 	if value == 0 {
 		return nil
@@ -91,25 +118,102 @@ func validatePOSIXID(field string, value int) error {
 	return nil
 }
 
-// Directory account defaults. People get a home directory and a shell;
-// service accounts cannot log in.
 const (
 	UserKindPerson  = "person"
 	UserKindService = "service"
+
+	// maxUsernameLength is the longest username validateUsername allows.
+	maxUsernameLength = 31
 )
 
-func defaultHomeDirectory(kind, username string) string {
+// defaultReservedUsernames are the system accounts of Debian's base-passwd
+// and Fedora's setup package that Grant's username rule allows (www-data and
+// the like have hyphens), and those of the daemons that read directory
+// logins. A directory account by one of these names would meet a local
+// account on every machine. grant.yaml's reserved_usernames adds to them.
+var defaultReservedUsernames = []string{
+	"root", "daemon", "bin", "sys", "sync", "games", "man", "lp", "mail", "news", "uucp", "proxy", "backup", "list",
+	"irc", "nobody", "adm", "shutdown", "halt", "operator", "ftp",
+	"sshd", "sssd", "nscd", "nslcd", "dbus", "messagebus", "polkitd", "chrony", "tss",
+}
+
+// SetReservedUsernames refuses these names, besides the system accounts,
+// for new people and service accounts. Existing accounts keep their names.
+func (s *Service) SetReservedUsernames(names []string) {
+	reserved := map[string]bool{}
+	for _, name := range append(slices.Clone(defaultReservedUsernames), names...) {
+		reserved[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+	s.reservedUsernames = reserved
+}
+
+// usernameFree refuses a reserved name for a new account.
+func (s *Service) usernameFree(username string) error {
+	if s.reservedUsernames[username] {
+		return &AppError{Kind: KindValidation, Field: "username", Message: "username " + username +
+			" is reserved: machines have a local account by that name"}
+	}
+	return nil
+}
+
+// POSIXDefaults are a new account's home directory and shell when nobody
+// chooses them. People get a home under HomeBase and Shell; service accounts
+// have no home and can't log in. Existing accounts keep theirs.
+type POSIXDefaults struct{ HomeBase, Shell, ServiceShell string }
+
+// DefaultPOSIXDefaults are what grant.yaml's posix_defaults start from.
+func DefaultPOSIXDefaults() POSIXDefaults {
+	return POSIXDefaults{HomeBase: "/home", Shell: "/bin/bash", ServiceShell: "/sbin/nologin"}
+}
+
+// SetPOSIXDefaults changes the home base and shells new accounts get.
+func (s *Service) SetPOSIXDefaults(d POSIXDefaults) error {
+	d.HomeBase = strings.TrimRight(d.HomeBase, "/")
+	// The longest username's home must still fit.
+	if !profile.Path(d.HomeBase + "/" + strings.Repeat("a", maxUsernameLength)) {
+		return fmt.Errorf("home_base must be an absolute path of at most %d ASCII characters", 254-maxUsernameLength)
+	}
+	for _, v := range []struct{ field, value string }{{"shell", d.Shell}, {"service_shell", d.ServiceShell}} {
+		if !profile.Path(v.value) {
+			return fmt.Errorf("%s must be an absolute path of at most 255 ASCII characters", v.field)
+		}
+	}
+	s.posixDefaults = d
+	return nil
+}
+
+// POSIXDefaults are the home base and shells new accounts get.
+func (s *Service) POSIXDefaults() POSIXDefaults { return s.posixDefaults }
+
+// Home is the home directory a new account gets.
+func (d POSIXDefaults) Home(kind, username string) string {
 	if kind == UserKindService {
 		return "/nonexistent"
 	}
-	return "/home/" + username
+	return d.HomeBase + "/" + username
 }
 
-func defaultLoginShell(kind string) string {
-	if kind == UserKindService {
-		return "/sbin/nologin"
+// serviceShellAllowed lets only root owners give a service account another
+// shell than service_shell: with one, its password, which its domain's
+// owners can read, signs in to the machines that take directory logins.
+func (s *Service) serviceShellAllowed(ctx context.Context, tx pgx.Tx, shell string) error {
+	if shell == s.posixDefaults.ServiceShell {
+		return nil
 	}
-	return "/bin/bash"
+	err := authorize(ctx, tx, ActionAdministerSystem, RootScope())
+	if IsKind(err, KindForbidden) {
+		return &AppError{Kind: KindForbidden, Field: "login_shell", Message: fmt.Sprintf(
+			"only a root owner may give a service account a login shell other than %s", s.posixDefaults.ServiceShell)}
+	}
+	return err
+}
+
+// LoginShell is the shell a new account gets.
+func (d POSIXDefaults) LoginShell(kind string) string {
+	if kind == UserKindService {
+		return d.ServiceShell
+	}
+	return d.Shell
 }
 
 func validateUserKind(kind string) error {
@@ -120,8 +224,8 @@ func validateUserKind(kind string) error {
 }
 
 func validateAbsolutePath(field, value string) error {
-	if !strings.HasPrefix(value, "/") || len(value) > 255 || strings.ContainsAny(value, "\x00\r\n") {
-		return &AppError{Kind: KindValidation, Field: field, Message: field + " must be an absolute path of at most 255 characters"}
+	if !profile.Path(value) {
+		return &AppError{Kind: KindValidation, Field: field, Message: field + " must be an absolute path of at most 255 ASCII characters"}
 	}
 	return nil
 }

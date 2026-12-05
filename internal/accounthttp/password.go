@@ -45,7 +45,11 @@ func (h *Handler) passwordChange(w http.ResponseWriter, r *http.Request, b Comma
 		if errors.As(err, &safe) {
 			if safe.OperationID != nil {
 				h.clearCookie(w, p.AccountFamily)
-				passwordOutcome(w, statusOf(err), "Your password could not be changed. Your Grant browsers remain signed out. Sign in again before trying another change. Your API tokens remain valid.")
+				message := "Not changed: it may be one you used before. Sign in again to choose another."
+				if safe.Code != "password_policy_rejected" {
+					message = "Not changed: My account couldn't reach the directory. You are signed out in every browser; sign in again to try again."
+				}
+				passwordOutcome(w, statusOf(err), message)
 				return
 			}
 			message := "Password change could not start. Return to My account and reload the form."
@@ -64,16 +68,16 @@ func (h *Handler) passwordChange(w http.ResponseWriter, r *http.Request, b Comma
 			passwordOutcome(w, statusOf(err), message)
 			return
 		}
-		passwordOutcome(w, 503, "We couldn’t confirm your new password. You are signed out of Grant in all browsers. Try signing in with the new password; if it doesn’t work, use your old one, or Forgot password.")
+		passwordOutcome(w, 503, "We couldn’t confirm your new password. You are signed out in every browser. Try signing in with the new password; if it doesn’t work, use your old one, or Forgot password.")
 		return
 	}
 	h.clearCookie(w, p.AccountFamily)
 	h.clearCookie(w, p.PreauthenticationFamily)
-	message := "Your password changed. You are signed out of Grant in all browsers. Sign in again using your usual sign-in method. Your API tokens remain valid."
+	message := "Your password changed. You are signed out in every browser. Sign in again using your usual sign-in method."
 	status := 200
 	if out.State == "uncertain" {
 		status = 202
-		message = "We couldn’t confirm your new password. You are signed out of Grant in all browsers. Try signing in with the new password; if it doesn’t work, use your old one, or Forgot password. Your API tokens remain valid."
+		message = "We couldn’t confirm your new password. You are signed out in every browser. Try signing in with the new password; if it doesn’t work, use your old one, or Forgot password."
 	}
 	passwordOutcome(w, status, message)
 }

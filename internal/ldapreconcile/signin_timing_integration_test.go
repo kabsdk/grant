@@ -106,3 +106,35 @@ func TestSignInTimingEntryIntegration(t *testing.T) {
 		t.Fatalf("after a restart a wrong password got result %d", code)
 	}
 }
+
+// The sync count lives on the sign-in timing entry, next to its explanation,
+// and a later count replaces an earlier one.
+func TestSyncCountIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	config, directory := integrationSubtree(t, ctx, "grant-sync-count-integration")
+	if count, err := readSyncCount(ctx, directory, config); err != nil || count != 0 {
+		t.Fatalf("a directory without the entry: %d %v", count, err)
+	}
+	desired := DesiredState{Groups: []DesiredGroup{primaryGroup()}, SignInTiming: &SignInTiming{}}
+	if _, err := Reconcile(ctx, config, desired, directory, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, count := range []int64{1, 42} {
+		if err := writeSyncCount(ctx, directory, config, count); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readSyncCount(ctx, directory, config); err != nil || got != count {
+			t.Fatalf("wrote %d, read %d: %v", count, got, err)
+		}
+	}
+	values, _, err := directory.ReadDescription(ctx, SignInTimingDN(config.UsersBaseDN))
+	explained := slices.ContainsFunc(values, func(value string) bool { return strings.HasPrefix(value, "Made by Grant") })
+	if err != nil || len(values) != 2 || !explained {
+		t.Fatalf("the entry's description: %q %v", values, err)
+	}
+	entry, _, err := directory.ReadUser(ctx, SignInTimingDN(config.UsersBaseDN))
+	if err != nil || !isSignInTimingEntry(entry) {
+		t.Fatalf("the entry is no longer Grant's timing entry: %+v %v", entry, err)
+	}
+}

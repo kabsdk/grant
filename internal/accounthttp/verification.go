@@ -28,7 +28,7 @@ const confirm = document.getElementById("mail-confirm");
 confirm.addEventListener("click", () => { confirm.disabled = true;
 const body = new URLSearchParams(new FormData(check)); body.set("token", match[1]);
 fetch("/email/confirm/link", {method: "POST", body: body}).then((r) => r.ok ? r.text() : Promise.reject(new Error("unavailable"))).then((outcome) => {
-  if (outcome === "verified") { show("mail-verified"); } else if (outcome === "sign_in") { show("mail-change"); } else { show("mail-failed", outcome); }
+  if (outcome === "verified" || outcome === "verified_reset") { document.getElementById("mail-reset").hidden = outcome !== "verified_reset"; show("mail-verified"); } else if (outcome === "sign_in") { show("mail-change"); } else { show("mail-failed", outcome); }
 }).catch(() => show("mail-failed", "We couldn’t check this link. Reload the page to try again.")); }); })();`
 
 // emailConfirmPage holds the two forms of the confirm page: the button's check
@@ -89,7 +89,7 @@ func (h *Handler) verification(w http.ResponseWriter, r *http.Request, backend C
 	}
 	browser := h.browserContext(r, p.Secret(values.Get("csrf_token")))
 	credential := token
-	message := "Your verification email is being sent. Check your inbox and spam folder shortly."
+	message := "Your confirmation email is on its way. Check your inbox and spam folder."
 	if r.URL.Path == "/email/confirm" {
 		request := p.EmailProof{Token: p.Secret(values.Get("token")), BrowserContext: browser}
 		if !validDTO(request) {
@@ -98,7 +98,7 @@ func (h *Handler) verification(w http.ResponseWriter, r *http.Request, backend C
 		}
 		var workflow *p.Workflow
 		workflow, err = backend.RecordMailboxProof(r.Context(), credential, request)
-		message = "Your current email address is verified."
+		message = "Your email address is confirmed."
 		if err == nil && workflow != nil && workflow.Purpose == "email_change" {
 			message = "Your new email address is confirmed. Your current email is unchanged. Review and save the change below."
 		}
@@ -115,7 +115,7 @@ func (h *Handler) verification(w http.ResponseWriter, r *http.Request, backend C
 				return
 			}
 			_, err = backend.CancelCurrentEmailVerification(r.Context(), credential, id, request)
-			message = "Verification cancelled. Previous links are no longer usable."
+			message = "Cancelled. Links sent before no longer work."
 		} else {
 			_, err = backend.RequestCurrentEmailVerification(r.Context(), credential, request)
 		}
@@ -127,10 +127,10 @@ func (h *Handler) verification(w http.ResponseWriter, r *http.Request, backend C
 		}
 		status, text := failure(err)
 		if category(err) == "state_changed" {
-			text = "This verification request changed. Review your account and request another email if needed."
+			text = "This confirmation changed. Check your account and send another link if you still need one."
 		}
 		if category(err) == "invalid_request" {
-			text = "Your current email address cannot receive a verification email. Contact your Grant administrator to review the address."
+			text = "Your email address can't receive a confirmation email. Ask your administrator to check it."
 		}
 		h.accountPage(w, r, backend, token, status, text, nil, false)
 		return
@@ -138,8 +138,8 @@ func (h *Handler) verification(w http.ResponseWriter, r *http.Request, backend C
 	h.accountPage(w, r, backend, token, 200, message, nil, false)
 }
 
-// emailLink answers the confirm page's button: verified, sign_in, or a message
-// to show.
+// emailLink answers the confirm page's button: verified, verified_reset,
+// sign_in, or a message to show.
 func (h *Handler) emailLink(w http.ResponseWriter, r *http.Request, b Commands) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	pre, err := h.readCookie(r, p.PreauthenticationFamily)
@@ -162,13 +162,13 @@ func (h *Handler) emailLink(w http.ResponseWriter, r *http.Request, b Commands) 
 		return
 	}
 	switch outcome {
-	case "verified", "sign_in":
+	case "verified", "verified_reset", "sign_in":
 		io.WriteString(w, outcome)
 	case "used":
-		io.WriteString(w, "This link has already been used. Sign in and send a new verification email from My account if you still need one.")
+		io.WriteString(w, "This link has already been used. Sign in and send another confirmation link from My account if you still need one.")
 	case "expired":
-		io.WriteString(w, "This link has expired. Sign in and send a new verification email from My account, or ask your Grant administrator.")
+		io.WriteString(w, "This link has expired. Sign in and send another confirmation link from My account, or ask your administrator.")
 	default:
-		io.WriteString(w, "This link is no longer valid. Use the link in your newest email from Grant.")
+		io.WriteString(w, "This link is no longer valid. Use the link in your newest email.")
 	}
 }

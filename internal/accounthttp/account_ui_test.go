@@ -8,9 +8,11 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	p "grant/internal/accountprotocol"
 	"grant/internal/accounts"
+	"grant/internal/clock"
 )
 
 type accountUIBackend struct {
@@ -18,6 +20,7 @@ type accountUIBackend struct {
 	account   p.Account
 	operation *p.PasswordOperation
 	reads     int
+	catalog   p.ServiceCatalog
 }
 
 func (b *accountUIBackend) OwnAccount(context.Context, p.Secret) (*p.Account, error) {
@@ -27,7 +30,9 @@ func (b *accountUIBackend) GetCurrentEmailVerification(context.Context, p.Secret
 	return nil, nil
 }
 func (b *accountUIBackend) Services(context.Context, p.Secret) (*p.ServiceCatalog, error) {
-	return &p.ServiceCatalog{Username: b.account.Username}, nil
+	catalog := b.catalog
+	catalog.Username = b.account.Username
+	return &catalog, nil
 }
 func (b *accountUIBackend) LatestOwnPasswordOperation(context.Context, p.Secret) (*p.PasswordOperation, error) {
 	b.reads++
@@ -78,7 +83,7 @@ func TestAccountActionsHaveFocusedFormsAndAutomaticPasswordStatus(t *testing.T) 
 				if state != "" && (path == "/account" || path == "/account/password") {
 					message := map[string]string{
 						"succeeded": "Your last password update completed",
-						"rejected":  "Your password is unchanged",
+						"rejected":  "Not changed: it may be one you used before. Choose another.",
 						"claimed":   "Wait a moment before trying another change",
 						"writing":   "Wait a moment before trying another change",
 						"uncertain": "If your new password doesn’t work",
@@ -195,8 +200,8 @@ func TestAccountExplainsWhyForgotPasswordIsOff(t *testing.T) {
 			if w.Code != 200 {
 				t.Fatalf("%s: %d", path, w.Code)
 			}
-			for _, want := range []string{"Self-service password reset is turned off for your account, because you are a member of:", "<li>" + line + "</li>",
-				"ask a Grant administrator to make you a reset link"} {
+			for _, want := range []string{"Forgot password won't work for you", "Because you are a member of:", "<li>" + line + "</li>",
+				"an email alone can't set your password", "ask your administrator for a reset link"} {
 				if strings.Contains(body, want) != blocked {
 					t.Fatalf("%s blocked=%v: %q shown=%v: %s", path, blocked, want, !blocked, body)
 				}
@@ -205,5 +210,82 @@ func TestAccountExplainsWhyForgotPasswordIsOff(t *testing.T) {
 				t.Fatalf("blocked=%v: the address hint promises a reset: %s", blocked, body)
 			}
 		}
+	}
+}
+
+// Your access lists every role and group the person holds directly, a role
+// from Services with its service and buttons, and a role they have through
+// another one with that one's last day.
+func TestYourAccessListsEverythingHeld(t *testing.T) {
+	b := &accountUIBackend{account: p.Account{Username: "erin", Profile: p.Profile{DisplayName: "Erin", Revision: 1}}}
+	h := New(config(t), b)
+	overview := func() string {
+		t.Helper()
+		r := request("/account")
+		r.AddCookie(&http.Cookie{Name: cookieNames[p.AccountFamily], Value: strings.Repeat("A", 43)})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatal("overview:", w.Code)
+		}
+		return w.Body.String()
+	}
+	if body := overview(); !strings.Contains(body, "No access yet. Ask for it in Services.") {
+		t.Fatal("empty access not explained")
+	}
+	b.catalog = p.ServiceCatalog{Services: []p.CatalogService{{ID: "00000000-0000-7000-8000-000000000001", DisplayName: "Jenkins", CanAsk: true, Roles: []p.CatalogRole{
+		{ID: "00000000-0000-7000-8000-000000000002", DisplayName: "Jenkins operator", State: "held", EndsOn: "2026-12-12",
+			Durations: []p.Duration{{Code: "1m", Label: "1 month"}}, Duration: "1m"},
+		{ID: "00000000-0000-7000-8000-000000000003", DisplayName: "Jenkins viewer", State: "held", Through: "Jenkins operator", ThroughEndsOn: "2026-12-12"},
+		{ID: "00000000-0000-7000-8000-000000000004", DisplayName: "Jenkins admin", State: "available"},
+	}}}, Access: []p.Holding{
+		{Kind: "role", ID: "00000000-0000-7000-8000-000000000002", Name: "r_jenkins_operator", DisplayName: "Jenkins operator", EndsOn: "2026-12-12"},
+		{Kind: "group", ID: "00000000-0000-7000-8000-000000000005", Name: "g_wiki_edit", DisplayName: "Wiki editors"},
+		{Kind: "role", ID: "00000000-0000-7000-8000-000000000006", Name: "r_payroll", DisplayName: "Payroll clerk", EndsOn: "2027-01-31"},
+	}}
+	body := overview()
+	for _, want := range []string{"<th scope=\"col\">Access</th>", "Through Jenkins operator, until 12 Dec 2026", `<td title="g_wiki_edit">Wiki editors</td>`,
+		`<td title="r_payroll">Payroll clerk</td>`, ">Ask to keep it longer</a>"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("Your access lacks %q", want)
+		}
+	}
+	if strings.Count(body, ">Jenkins operator</td>") != 1 || strings.Contains(body, "Jenkins admin") || strings.Contains(body, "No access yet") {
+		t.Fatal("Your access repeats a role, lists one not held, or says there is none")
+	}
+	if strings.Count(body, "Ask to keep it longer") != 1 {
+		t.Fatal("a role held through another, or one not from Services, offers to keep it longer")
+	}
+}
+
+type rotatingBackend struct {
+	accountUIBackend
+	ends time.Time
+}
+
+func (b *rotatingBackend) Rotate(context.Context, p.Secret, p.EmptyMutation) (*p.AccountCredential, error) {
+	return &p.AccountCredential{Family: "account", Token: p.Secret(strings.Repeat("B", 42) + "A"), CSRFToken: p.Secret(strings.Repeat("A", 43)), ExpiresAt: p.Time(b.ends.Format(time.RFC3339))}, nil
+}
+
+// Stay signed in says until when, instead of reloading the page silently.
+func TestStaySignedInSaysUntilWhen(t *testing.T) {
+	c := config(t)
+	b := &rotatingBackend{accountUIBackend: accountUIBackend{account: p.Account{Username: "person", Email: p.AcceptedEmail{Address: "person@example.test"}, Profile: p.Profile{DisplayName: "A person", Revision: 2}}},
+		ends: time.Now().Add(2 * 24 * time.Hour)}
+	r := request("/account/session")
+	r.Method = "POST"
+	r.Body = io.NopCloser(strings.NewReader(url.Values{"csrf_token": {strings.Repeat("A", 43)}}.Encode()))
+	r.Header.Set("Origin", c.Origin)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.AddCookie(&http.Cookie{Name: cookieNames[p.AccountFamily], Value: strings.Repeat("A", 43)})
+	w := httptest.NewRecorder()
+	New(c, b).ServeHTTP(w, r)
+	want := "You stay signed in until " + b.ends.In(clock.Zone()).Format("2 Jan 15:04 MST") + "."
+	if w.Code != 200 || !strings.Contains(w.Body.String(), want) || !strings.Contains(w.Header().Get("Set-Cookie"), strings.Repeat("B", 42)+"A") {
+		t.Fatalf("%d, want %q and the new session: %s", w.Code, want, w.Body.String())
+	}
+	soon := time.Now().Add(time.Minute)
+	if got, want := signedInUntil(p.Time(soon.Format(time.RFC3339))), soon.In(clock.Zone()).Format("15:04 MST"); got != want && got != "tomorrow "+want {
+		t.Fatalf("an end in a minute as %q, want %q", got, want)
 	}
 }

@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
+	"strconv"
+	"sync/atomic"
 	"time"
 
 	p "grant/internal/accountprotocol"
 	"grant/internal/accountstate"
+	grantpostgres "grant/internal/postgres"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -15,6 +19,27 @@ import (
 
 const QueueLimit = 1000
 const LeaseDuration = 30 * time.Second
+
+// reservedRoom is the part of the queue that request emails and access
+// reminders can't use, so that reset, welcome and security mail still fit
+// when a burst of requests has filled the rest.
+const reservedRoom = 200
+
+// routine reports whether a purpose is mail that comes from ordinary
+// access work rather than from a person's own account.
+func routine(purpose string) bool {
+	return purpose == NoticeAccessEnding || purpose == NoticeRequestWaiting || purpose == NoticeRequestDecided
+}
+
+// retryDelay is how long the next attempt waits: 2, 4, 8, 16 and 32
+// minutes, then an hour, counted in SQL from the attempts made so far.
+const retryDelay = `make_interval(secs=>LEAST(3600,60*(1<<LEAST(attempts,6))))`
+
+var failedTotal atomic.Int64
+
+// FailedTotal is how many emails this process has given up on since it
+// started.
+func FailedTotal() int64 { return failedTotal.Load() }
 
 type Store struct {
 	pool   *pgxpool.Pool
@@ -86,7 +111,7 @@ func (s *Store) Enqueue(ctx context.Context, tx pgx.Tx, b Binding, recipient str
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM account_mail_outbox WHERE payload IS NOT NULL`).Scan(&count); err != nil {
 		return err
 	}
-	if count >= QueueLimit {
+	if count >= QueueLimit || routine(kind) && count >= QueueLimit-reservedRoom {
 		return ErrQueueFull
 	}
 	plain, err := json.Marshal(payload{Recipient: recipient, Token: token})
@@ -109,6 +134,11 @@ type job struct {
 	// BlockedBy and MadeBy explain a notice; see Message.
 	BlockedBy []string
 	MadeBy    string
+	Access    *AccessEnding
+	Request   *RequestNotice
+	// Chosen says the person has chosen a password, so a set-password link
+	// is a reset, not a welcome.
+	Chosen bool
 }
 
 // Each claim is committed before external work. Conditional lease fencing
@@ -118,7 +148,7 @@ func (s *Store) claim(ctx context.Context) (*job, error) {
 	err := s.pool.QueryRow(ctx, `UPDATE account_mail_outbox m SET state='leased',lease_id=$1,
 	 lease_until=clock_timestamp()+interval '30 seconds'
 	 WHERE m.id=(SELECT id FROM account_mail_outbox WHERE payload IS NOT NULL AND expires_at>clock_timestamp()
-	 AND attempts<5 AND next_attempt_at<=clock_timestamp()
+	 AND next_attempt_at<=clock_timestamp()
 	 AND (state IN ('queued','retrying')
 	 OR state='leased' AND lease_until<=clock_timestamp()) ORDER BY next_attempt_at,created_at FOR UPDATE SKIP LOCKED LIMIT 1)
 	 RETURNING m.id::text,m.user_id::text,m.workflow_id::text,COALESCE(m.token_id::text,''),m.payload,m.expires_at,m.created_at,m.attempts,m.purpose`, j.LeaseID).
@@ -161,6 +191,11 @@ func (s *Store) authorize(ctx context.Context, j *job, plain payload) (bool, err
 		}
 		if _, err := accountstate.Read(ctx, tx, j.UserID, true); err != nil {
 			return err
+		}
+		if j.Purpose == "enrollment" {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 `+accountstate.PasswordsSinceRetirement+`) FROM users u WHERE u.id=$1`, j.UserID).Scan(&j.Chosen); err != nil {
+				return err
+			}
 		}
 		var workflowState string
 		if err := tx.QueryRow(ctx, `SELECT state,COALESCE(previous_email,''),COALESCE(proposed_email,'') FROM account_workflows WHERE id=$1 AND user_id=$2 FOR UPDATE`, j.WorkflowID, j.UserID).Scan(&workflowState, &j.PreviousEmail, &j.ProposedEmail); err != nil {
@@ -211,20 +246,45 @@ func (s *Store) authorize(ctx context.Context, j *job, plain payload) (bool, err
 			return err
 		}
 		result, err := tx.Exec(ctx, `UPDATE account_mail_outbox SET attempts=attempts+1
-		 WHERE id=$1 AND lease_id=$2 AND state='leased' AND lease_until>clock_timestamp() AND expires_at>clock_timestamp() AND attempts<5`, j.ID, j.LeaseID)
+		 WHERE id=$1 AND lease_id=$2 AND state='leased' AND lease_until>clock_timestamp() AND expires_at>clock_timestamp()`, j.ID, j.LeaseID)
 		valid = err == nil && result.RowsAffected() == 1
 		return err
 	})
 	return valid, err
 }
 
-func (s *Store) finish(ctx context.Context, j *job, state, category string, erase bool) error {
-	_, err := s.pool.Exec(ctx, `UPDATE account_mail_outbox SET state=$3,error_category=$4,
-	 payload=CASE WHEN $5 THEN NULL ELSE payload END,lease_id=NULL,lease_until=NULL,
+// finish records an attempt and returns the state the mail is left in: a
+// retry that would come after the mail expires gives up now instead. A lost
+// lease records nothing and returns "".
+func (s *Store) finish(ctx context.Context, j *job, state, category, detail string, erase bool) (string, error) {
+	var final string
+	err := s.pool.QueryRow(ctx, `WITH outcome AS (SELECT id,CASE WHEN $3='retrying' AND clock_timestamp()+`+retryDelay+`>=expires_at
+	 THEN 'failed' ELSE $3 END AS state FROM account_mail_outbox WHERE id=$1)
+	 UPDATE account_mail_outbox m SET state=outcome.state,error_category=$4,
+	 last_error=CASE WHEN $6='' THEN last_error ELSE $6 END,
+	 payload=CASE WHEN $5 OR outcome.state='failed' THEN NULL ELSE payload END,lease_id=NULL,lease_until=NULL,
 	 accepted_at=CASE WHEN $3='accepted' THEN clock_timestamp() ELSE NULL END,
-	 next_attempt_at=clock_timestamp()+make_interval(secs=>LEAST(3600,60*(1<<LEAST(attempts,5))))
-	 WHERE id=$1 AND lease_id=$2 AND state='leased' AND lease_until>clock_timestamp()`, j.ID, j.LeaseID, state, category, erase)
-	return err
+	 next_attempt_at=clock_timestamp()+`+retryDelay+`
+	 FROM outcome WHERE m.id=outcome.id AND lease_id=$2 AND m.state='leased' AND lease_until>clock_timestamp()
+	 RETURNING m.state`, j.ID, j.LeaseID, state, category, erase, detail).Scan(&final)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return final, err
+}
+
+// failed counts and logs an email Grant gave up on. The log names the
+// message and what it was for, never its address.
+func failed(j *job, attempts int, detail string) {
+	failedTotal.Add(1)
+	log.Printf("account mail %s (%s): gave up after %s: %s", j.ID, j.Purpose, count(attempts, "attempt"), detail)
+}
+
+func count(n int, thing string) string {
+	if n == 1 {
+		return "1 " + thing
+	}
+	return strconv.Itoa(n) + " " + thing + "s"
 }
 
 // Step makes at most one SMTP attempt. A crash after relay acceptance may cause
@@ -237,7 +297,11 @@ func (s *Store) Step(ctx context.Context, transport Transport) (bool, error) {
 	var plain payload
 	completion := completionNotice(j.Purpose) || notice(j.Purpose) // no link
 	if json.Unmarshal(j.Payload, &plain) != nil || !validAddress(plain.Recipient) || !completion && !p.ValidSecret(string(plain.Token)) || completion && plain.Token != "" {
-		return true, s.finish(ctx, j, "failed", "payload_invalid", true)
+		final, err := s.finish(ctx, j, "failed", "payload_invalid", "the stored message is not valid", true)
+		if final == "failed" {
+			failed(j, j.Attempts, "the stored message is not valid")
+		}
+		return true, err
 	}
 	valid, err := s.authorize(ctx, j, plain)
 	if err != nil || !valid {
@@ -248,32 +312,58 @@ func (s *Store) Step(ctx context.Context, transport Transport) (bool, error) {
 	if j.Purpose == "email_change_notice" {
 		link = s.origin + "/email/cancel-link#token=" + string(plain.Token)
 	}
-	if j.Purpose == "enrollment" || j.Purpose == "recovery" {
+	// A welcome link opens the welcome page. Someone who has chosen a
+	// password gets the reset page, which also takes welcome links.
+	if j.Purpose == "enrollment" {
+		link = s.origin + "/enroll#token=" + string(plain.Token)
+		if j.Chosen {
+			link = s.origin + "/reset-password#token=" + string(plain.Token)
+		}
+	}
+	if j.Purpose == "recovery" {
 		link = s.origin + "/reset-password#token=" + string(plain.Token)
 	}
 	if completion {
 		link = ""
 	}
+	if j.Access != nil && j.Access.KeepInMyAccount {
+		link = s.origin + "/account/services"
+	}
+	if j.Request != nil && j.Purpose == NoticeRequestWaiting {
+		link = s.origin + "/account/approvals/" + j.Request.ID
+	} else if j.Request != nil {
+		link = s.origin + "/account/requests/" + j.Request.ID
+	}
 	err = transport.Send(work, Message{ID: j.ID, Recipient: plain.Recipient, Link: link, Purpose: j.Purpose,
 		Username: j.Username, PreviousEmail: j.PreviousEmail, ProposedEmail: j.ProposedEmail, CreatedAt: j.CreatedAt, ExpiresAt: j.ExpiresAt,
-		BlockedBy: j.BlockedBy, MadeBy: j.MadeBy})
+		BlockedBy: j.BlockedBy, MadeBy: j.MadeBy, Access: j.Access, Request: j.Request})
 	cancel()
-	state, category, erase := "accepted", "none", true
+	state, category, detail, erase := "accepted", "none", "", true
 	if err != nil {
 		state, category, erase = "retrying", "smtp_temporary", false
-		var rejected *DeliveryError
-		if errors.As(err, &rejected) && rejected.Permanent {
-			state, category, erase = "failed", "smtp_rejected", true
-		}
-		if j.Attempts+1 >= 5 {
-			state, erase = "failed", true
+		detail = "the relay could not be reached"
+		var delivery *DeliveryError
+		if errors.As(err, &delivery) {
+			if delivery.Detail != "" {
+				detail = delivery.Detail
+			}
+			if delivery.Permanent {
+				state, category, erase = "failed", "smtp_rejected", true
+			}
 		}
 	}
 	// A shutdown may interrupt sending. Keep bookkeeping bounded independently;
 	// losing this update leaves the committed lease available after expiration.
 	finish, cancel := context.WithTimeout(context.Background(), accountstate.TransactionBudget)
 	defer cancel()
-	return true, s.finish(finish, j, state, category, erase)
+	final, err := s.finish(finish, j, state, category, detail, erase)
+	switch final {
+	case "failed":
+		failed(j, j.Attempts+1, detail)
+	case "retrying":
+		log.Printf("account mail %s (%s): attempt %d failed, trying again later: %s", j.ID, j.Purpose, j.Attempts+1, detail)
+	}
+	return true, err
 }
 
 func (s *Store) Cleanup(ctx context.Context) error {
@@ -319,15 +409,36 @@ func (s *Store) Cleanup(ctx context.Context) error {
 			return err
 		}
 	}
-	_, err = s.pool.Exec(ctx, `UPDATE account_mail_outbox SET state='expired',payload=NULL,lease_id=NULL,lease_until=NULL,error_category='none'
-	 WHERE id IN (SELECT id FROM account_mail_outbox WHERE payload IS NOT NULL AND expires_at<=clock_timestamp() LIMIT 100)`)
+	// Mail that expires unsent after failed attempts has failed; mail never
+	// tried has expired, which only happens while no worker runs.
+	rows, err = s.pool.Query(ctx, `UPDATE account_mail_outbox SET state=CASE WHEN attempts>0 THEN 'failed' ELSE 'expired' END,
+	 error_category=CASE WHEN attempts=0 THEN 'none' WHEN error_category='none' THEN 'smtp_temporary' ELSE error_category END,
+	 payload=NULL,lease_id=NULL,lease_until=NULL
+	 WHERE id IN (SELECT id FROM account_mail_outbox WHERE payload IS NOT NULL AND expires_at<=clock_timestamp() AND (state<>'leased' OR lease_until<=clock_timestamp()) LIMIT 100)
+	 RETURNING id::text,purpose,state,attempts,last_error`)
 	if err != nil {
 		return err
 	}
-	_, err = s.pool.Exec(ctx, `UPDATE account_mail_outbox SET state='failed',error_category='smtp_temporary',payload=NULL,lease_id=NULL,lease_until=NULL
-	 WHERE id IN (SELECT id FROM account_mail_outbox WHERE state='leased' AND lease_until<=clock_timestamp() AND attempts=5 LIMIT 100)`)
-	if err != nil {
+	expired := 0
+	for rows.Next() {
+		var j job
+		var state, detail string
+		if err = rows.Scan(&j.ID, &j.Purpose, &state, &j.Attempts, &detail); err != nil {
+			rows.Close()
+			return err
+		}
+		if state == "failed" {
+			failed(&j, j.Attempts, "it expired before an attempt succeeded; the last error was: "+detail)
+		} else {
+			expired++
+		}
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
 		return err
+	}
+	if expired > 0 {
+		log.Printf("account mail: %s expired before Grant could try to send them", count(expired, "email"))
 	}
 	_, err = s.pool.Exec(ctx, `DELETE FROM account_mail_outbox WHERE id IN
 	 (SELECT id FROM account_mail_outbox WHERE payload IS NULL AND created_at<clock_timestamp()-interval '7 days' LIMIT 100)`)
@@ -341,21 +452,44 @@ func (s *Store) Cleanup(ctx context.Context) error {
 }
 
 // Polling is the source of liveness; no wake-up signal or in-memory queue is
-// needed. One worker per core, a shared queue and five attempts bound capacity.
+// needed. Each second the worker sends until nothing is due, so a full queue
+// drains at the relay's pace rather than one email a second.
 func (s *Store) Run(ctx context.Context, transport Transport) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	cleanup := time.NewTicker(time.Minute)
 	defer cleanup.Stop()
-	s.Cleanup(ctx)
+	schema := grantpostgres.SchemaGate("selfservice mail worker", s.pool)
+	clean := func() {
+		if !schema.Open(ctx) {
+			return
+		}
+		if err := s.Cleanup(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("account mail: cleanup: %v", err)
+		}
+	}
+	clean()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-cleanup.C:
-			s.Cleanup(ctx)
+			clean()
 		case <-ticker.C:
-			s.Step(ctx, transport)
+			for ctx.Err() == nil && schema.Open(ctx) {
+				worked, err := s.Step(ctx, transport)
+				if err != nil && ctx.Err() == nil {
+					log.Printf("account mail: %v", err)
+				}
+				if !worked || err != nil {
+					break
+				}
+				select {
+				case <-cleanup.C:
+					clean()
+				default:
+				}
+			}
 		}
 	}
 }

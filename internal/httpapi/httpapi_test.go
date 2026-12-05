@@ -1,12 +1,14 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"grant/internal/application"
+	"grant/internal/identity"
 )
 
 func TestHealthAndUnknownRouteAreJSON(t *testing.T) {
@@ -194,5 +196,33 @@ func TestJSONMutationRejectsWrongMediaTypeBeforeApplication(t *testing.T) {
 	handler.ServeHTTP(rr, req)
 	if rr.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+// A person whose details were withheld comes back with nulls, never with UID 0,
+// which is root's; the break-glass account has a null UID only.
+func TestWithheldDetailsAreNull(t *testing.T) {
+	for _, c := range []struct {
+		user identity.User
+		want map[string]any
+	}{
+		{identity.User{Kind: "person", Withheld: true}, map[string]any{"email": nil, "uid_number": nil, "home_directory": nil, "login_shell": nil}},
+		{identity.User{Kind: "person", UIDNumber: 0}, map[string]any{"email": "", "uid_number": nil, "home_directory": "", "login_shell": ""}},
+		{identity.User{Kind: "person", Email: "a@example.test", UIDNumber: 10001, HomeDirectory: "/home/a", LoginShell: "/bin/bash"},
+			map[string]any{"email": "a@example.test", "uid_number": float64(10001), "home_directory": "/home/a", "login_shell": "/bin/bash"}},
+	} {
+		raw, err := json.Marshal(userOut(c.user))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		for key, want := range c.want {
+			if value, ok := got[key]; !ok || value != want {
+				t.Errorf("%s for %+v: %v, want %v", key, c.user, value, want)
+			}
+		}
 	}
 }

@@ -1,0 +1,24 @@
+# govulncheck runs on every pull request (checks.yml); this runs it weekly on
+# main too, so a vulnerability published after the last change still shows.
+name: Weekly vulnerability check
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: go
+        name: Use the Go release the Dockerfile builds with
+        run: echo "version=$(sed -n 's/^FROM golang:\([0-9.]*\)-.*/\1/p' Dockerfile)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...

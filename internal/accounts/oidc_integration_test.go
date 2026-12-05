@@ -7,7 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"grant/internal/accountmail"
 	p "grant/internal/accountprotocol"
+	"grant/internal/application"
+	"grant/internal/change"
 )
 
 // fakeOIDC accepts the code "good" for the nonce it last handed out.
@@ -150,4 +153,72 @@ func TestOIDCSignIn(t *testing.T) {
 	attempt, state = start()
 	_, err = f.service.CompleteOIDC(ctx, attempt.Correlation, state, "refused-code", nil)
 	code(t, err, "authentication_failed")
+}
+
+// Single sign-on links to someone who administers something only within the
+// hour after a root owner allows it, and every link tells the person.
+// Messages are captured in memory.
+func TestOIDCLinksAdministratorsOnlyWhenAllowed(t *testing.T) {
+	f := accountSetup(t, nil)
+	ctx := context.Background()
+	store, err := accountmail.NewStore(f.pool, f.config.Origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.service.ConfigureVerification(store); err != nil {
+		t.Fatal(err)
+	}
+	mailSQL(t, f, `UPDATE account_security_state SET verified_email_version=email_version WHERE user_id=$1`, f.userID)
+	app := application.NewWithPool(f.pool, change.PostgresRecorder{})
+	if _, err := app.CreateDomain(ctx, application.CreateDomain{Name: "chat", DisplayName: "Chat", Owners: []string{"profile_person"}}); err != nil {
+		t.Fatal(err)
+	}
+	f.service.ConfigureOIDC(&fakeOIDC{identity: OIDCIdentity{Issuer: "https://sso.example.test", Subject: "subject-1", Username: "profile_person"}})
+	signIn := func() error {
+		t.Helper()
+		pre := f.preauth(t)
+		out, err := f.service.BeginOIDC(ctx, pre.Token, f.browser(pre.CSRFToken))
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(out.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.service.CompleteOIDC(ctx, out.Correlation, u.Query().Get("state"), "good", nil)
+		return err
+	}
+	linked := func() bool {
+		t.Helper()
+		var linked bool
+		if err := f.pool.QueryRow(ctx, `SELECT oidc_issuer IS NOT NULL FROM users WHERE id=$1`, f.userID).Scan(&linked); err != nil {
+			t.Fatal(err)
+		}
+		return linked
+	}
+
+	code(t, signIn(), "authentication_failed")
+	if linked() {
+		t.Fatal("a domain owner was linked by username")
+	}
+	cli := change.WithCredential(change.WithSource(ctx, "cli"), "cli", "")
+	if _, err := app.AllowOIDCLink(cli, "profile_person"); err != nil {
+		t.Fatal(err)
+	}
+	if err := signIn(); err != nil || !linked() {
+		t.Fatal("the allowed link wasn't made:", err)
+	}
+	if _, err := app.AllowOIDCLink(cli, "profile_person"); !application.IsKind(err, application.KindConflict) {
+		t.Fatal("allowed a second link:", err)
+	}
+	var sent []accountmail.Message
+	capture := sendFunc(func(_ context.Context, m accountmail.Message) error { sent = append(sent, m); return nil })
+	for range 3 {
+		if _, err := store.Step(ctx, capture); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(sent) != 1 || sent[0].Purpose != accountmail.NoticeOIDCLinked || sent[0].Recipient != "profile@example.test" || sent[0].Link != "" {
+		t.Fatalf("link notice: %+v", sent)
+	}
 }

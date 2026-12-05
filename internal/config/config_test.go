@@ -3,6 +3,7 @@ package config
 import (
 	"html"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -12,6 +13,9 @@ const example = `
 database:
   url: ${DATABASE_URL}
 service_account_encryption_key: ${KEY}
+posix_defaults:
+  service_shell: /usr/sbin/nologin
+reserved_usernames: [postgres]
 
 ldap:
   url: ldaps://ldap.example.org
@@ -72,7 +76,8 @@ func TestExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.DatabaseURL != "postgres://grant@db/grant" || c.ServiceAccountKey == nil {
+	if c.DatabaseURL != "postgres://grant@db/grant" || c.ServiceAccountKey == nil || c.ServiceShell != "/usr/sbin/nologin" || c.Shell != "" ||
+		!slices.Equal(c.ReservedUsernames, []string{"postgres"}) {
 		t.Fatalf("global settings: %+v", c)
 	}
 	// Values are expanded after parsing: YAML syntax inside them stays text.
@@ -206,6 +211,20 @@ selfservice_ui:
 	if c.Management.SecureCookies || !c.SelfService.Site.PlainHTTP || c.LDAP.StartTLS {
 		t.Fatalf("plain HTTP: %+v %+v", c.Management, c.SelfService.Site)
 	}
+	if c.SignInHistoryDays != 90 || c.SelfService.SignIn.OIDC.RequiredACR != nil {
+		t.Fatalf("defaults: %d days of sign-in history, required_acr %v", c.SignInHistoryDays, c.SelfService.SignIn.OIDC.RequiredACR)
+	}
+	if kept, err := parse(t, text+"history:\n  sign_in_days: 30\n", nil); err != nil || kept.SignInHistoryDays != 30 {
+		t.Fatalf("history.sign_in_days: %v", err)
+	}
+	if acr, err := parse(t, strings.Replace(text, "      client_secret: x\n", "      client_secret: x\n      required_acr: [mfa, phrh]\n", 1), nil); err != nil ||
+		strings.Join(acr.SelfService.SignIn.OIDC.RequiredACR, " ") != "mfa phrh" {
+		t.Fatalf("required_acr: %v", err)
+	}
+	if named, err := parse(t, strings.Replace(text, "    tls: none\n", "    tls: none\n    organization: Example Ltd\n", 1), nil); err != nil ||
+		named.SelfService.Mail.Organization != "Example Ltd" || c.SelfService.Mail.Organization != "" {
+		t.Fatalf("organization: %v", err)
+	}
 	upgraded, err := parse(t, strings.Replace(text, "  start_tls: false\n", "", 1), nil)
 	if err != nil || !upgraded.LDAP.StartTLS {
 		t.Fatalf("ldap:// without start_tls must use STARTTLS: %+v %v", upgraded.LDAP, err)
@@ -214,7 +233,7 @@ selfservice_ui:
 	// naming it with nothing below it both mean the defaults.
 	for _, section := range []string{"", "  sync:\n"} {
 		synced, err := parse(t, strings.Replace(text, "  start_tls: false\n", section, 1), nil)
-		if err != nil || synced.LDAP.Interval.String() != "5m0s" || synced.LDAP.MaxRemovalsPerRun != 50 {
+		if err != nil || synced.LDAP.Interval.String() != "5m0s" {
 			t.Fatalf("sync section %q: %+v %v", section, synced, err)
 		}
 	}
@@ -224,15 +243,21 @@ selfservice_ui:
 	for _, change := range []struct{ old, new, want string }{
 		{"http://127.0.0.1:8081", "ftp://127.0.0.1:8081", "selfservice_ui.public_url"},
 		{"uid=grant,ou=system,dc=test", "cn=Directory Manager", "must not be cn=Directory Manager"},
-		{"uid=grant,ou=system,dc=test", "uid=grant,ou=people,dc=test", "outside the people and service-account subtrees"},
+		{"uid=grant,ou=system,dc=test", "uid=grant,ou=people,dc=test", "bind_dn must be outside Grant's bases"},
 		{"ou=services,dc=test", "ou=people,dc=test", "separate subtrees"},
 		{"    method: oidc\n", "    method: ldap\n", "selfservice_ui.sign_in.oidc is only used with method: oidc"},
 		{"      client_secret: x\n", "", "selfservice_ui.sign_in.oidc.client_secret is required"},
 		{"    tls: none\n", "    tls: invalid\n", "selfservice_ui.mail.tls"},
+		{"    tls: none\n", "    tls: none\n    organization: \" Example\"\n", "selfservice_ui.mail.organization"},
+		{"    tls: none\n", "    tls: none\n    organization: " + strings.Repeat("x", 65) + "\n", "selfservice_ui.mail.organization"},
 		{"  groups_base_dn: ou=groups,dc=test\n", "", "ldap.groups_base_dn is required"},
+		{"    tls: none\n", "    tls: none\nhistory:\n  sign_in_days: 4000\n", "history.sign_in_days must be between 1 and 3650"},
+		{"      client_secret: x\n", "      client_secret: x\n      required_acr: [\"two words\"]\n", "selfservice_ui.sign_in.oidc.required_acr"},
 		{"  url: ldap://ldap:389\n", "  url: ldap://ldap:389\n  sync:\n    mode: additive\n",
 			"ldap.sync.mode was removed: Grant now always corrects and deletes"},
 		{"  url: ldap://ldap:389\n", "  url: ldap://ldap:389\n  sync:\n    mode: authoritative\n", "Delete this line"},
+		{"  url: ldap://ldap:389\n", "  url: ldap://ldap:389\n  sync:\n    max_removals_per_run: 50\n",
+			"ldap.sync.max_removals_per_run was removed: a run makes every change"},
 	} {
 		if !strings.Contains(text, change.old) {
 			t.Fatal("test text lacks", change.old)
@@ -305,5 +330,22 @@ func TestWorkingExampleSettingsAreValid(t *testing.T) {
 	}
 	if c.LDAP.StartTLS || !strings.HasPrefix(c.LDAP.URL, "ldap://") || c.SelfService.Mail.TLSMode != "none" || c.Management.SecureCookies || !c.SelfService.Site.PlainHTTP {
 		t.Fatal("demo connections must not use TLS")
+	}
+}
+
+// time_zone takes a zone's name; unset, times are in UTC.
+func TestTimeZone(t *testing.T) {
+	c, err := parse(t, example, exampleEnvironment)
+	if err != nil || c.TimeZone != nil {
+		t.Fatalf("unset: %v %v", c.TimeZone, err)
+	}
+	c, err = parse(t, example+"time_zone: Europe/Copenhagen\n", exampleEnvironment)
+	if err != nil || c.TimeZone == nil || c.TimeZone.String() != "Europe/Copenhagen" {
+		t.Fatalf("Europe/Copenhagen: %v %v", c.TimeZone, err)
+	}
+	for _, zone := range []string{"Local", "Europe/Atlantis", "CET+1"} {
+		if _, err := parse(t, example+"time_zone: "+zone+"\n", exampleEnvironment); err == nil || !strings.Contains(err.Error(), "time_zone must be a time zone name") {
+			t.Errorf("%s: %v", zone, err)
+		}
 	}
 }

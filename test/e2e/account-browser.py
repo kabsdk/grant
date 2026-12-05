@@ -161,8 +161,15 @@ def submit(page, action, button=None):
     form = page.locator('form[action="' + action + '"]').first
     assert form.count() == 1, (action, page.locator("main").inner_text())
     control = form.get_by_role("button", name=button, exact=True) if button else form.locator("button[type=submit], button:not([type])").first
-    with page.expect_response(lambda response: response.request.method == "POST" and response.url.endswith(action)) as result:
-        control.click()
+    # A button that asks first (data-confirm) gets its answer: yes.
+    def agree(dialog):
+        dialog.accept()
+    page.on("dialog", agree)
+    try:
+        with page.expect_response(lambda response: response.request.method == "POST" and response.url.endswith(action)) as result:
+            control.click()
+    finally:
+        page.remove_listener("dialog", agree)
     response = result.value
     assert response.request.all_headers().get("origin") == page.url.split("/", 3)[0] + "//" + page.url.split("/")[2]
     page.wait_for_load_state("networkidle")
@@ -195,13 +202,13 @@ def take_over(management, admin_password):
                           "cn=fixture-group,ou=groups,dc=account-spike,dc=test"):
                 assert entry in text, text
             assert "No sync run has been recorded." not in text and "waiting" in text
-            assert submit(page, "/operations/ldap/start", "Delete them and start syncing") == 200
+            assert submit(page, "/operations/ldap/start", "Delete them and start syncing") == 303
             assert "Grant deletes the entries it found" in page.locator("main").inner_text()
 
             def started():
                 page.goto(management + "/operations/ldap")
                 text = page.locator("main").inner_text()
-                return "Sync has not started" not in text and "succeeded" in text
+                return "Sync has not started" not in text and "succeeded" in text.lower()
             wait_for(started, "sync to start after the administrator agreed")
         finally:
             browser.close()
@@ -217,6 +224,16 @@ def journeys(public, capture, grant, restart, api, in_directory):
         # page then reloads itself, so wait until it holds the new token.
         page.goto(url)
         page.wait_for_function("token => document.getElementById('reset-token')?.value === token", arg=url.split("#token=", 1)[1])
+
+    def open_welcome_link(page, url):
+        page.goto(url)
+        page.wait_for_function("token => document.getElementById('enrollment-token')?.value === token", arg=url.split("#token=", 1)[1])
+
+    def used_welcome_link(page):
+        page.get_by_text("This link has already been used.").wait_for()
+        assert page.get_by_role("link", name="Sign in", exact=True).is_visible()
+        assert page.get_by_role("link", name="Forgot password", exact=True).is_visible()
+        assert not page.get_by_role("button", name="Continue").is_visible()
 
     def link(message):
         links = re.findall(r"https?://[^\s<>]+#token=[A-Za-z0-9_-]{43}", message["body"])
@@ -246,9 +263,9 @@ def journeys(public, capture, grant, restart, api, in_directory):
             login(second, "alice", INITIAL)
             assert second.get_by_role("heading", name="Profile", exact=True).count() == 1
 
-            page.goto(public + "/account")
+            page.goto(public + "/account/email")
             assert submit(page, "/email/verify") == 200
-            verification = message("alice@example.test", "Verify your Grant email address")
+            verification = message("alice@example.test", "Confirm your email address")
             restart()
             assert 'class="badge good">Confirmed<' not in context.request.get(public + "/account").text()
             # Opening the link changes nothing, so a mail scanner confirms nothing.
@@ -276,8 +293,8 @@ def journeys(public, capture, grant, restart, api, in_directory):
             page.locator('[name="proposed_email"]').fill("alice-new@example.test")
             page.locator('[name="current_password"]').fill(INITIAL)
             assert submit(page, "/email/change") == 200
-            proposed = message("alice-new@example.test", "Confirm your new Grant email address")
-            previous = message("alice@example.test", "Approve your Grant email change")
+            proposed = message("alice-new@example.test", "Confirm your new email address")
+            previous = message("alice@example.test", "Approve your email change")
             page.goto(link(proposed))
             page.locator("#mail-confirm").click()
             page.locator('form[action="/email/confirm"]').wait_for()
@@ -316,7 +333,7 @@ def journeys(public, capture, grant, restart, api, in_directory):
             assert submit(page, "/forgot-password") == 202
             assert page.get_by_role("link", name="Back to sign in", exact=True).count() == 1
             assert page.get_by_text("Ask for a new link").count() == 0
-            recovery = message("alice-new@example.test", "Reset your Grant password")
+            recovery = message("alice-new@example.test", "Reset your password")
             open_reset_link(page, link(recovery))
             assert submit(page, "/reset-password/prove") == 303
             page.locator('[name="new_password"]').fill(RESET)
@@ -342,8 +359,9 @@ def journeys(public, capture, grant, restart, api, in_directory):
             print("Waiting for the normal one-minute email allowance.", flush=True)
             time.sleep(61)
             assert api("/users/alice/password-resets", method="POST")["email"] == "alice-new@example.test"
-            sent = message("alice-new@example.test", "Set your Grant password")
+            sent = message("alice-new@example.test", "Set your password")
             assert "Do not open the link" in sent["body"]
+            assert "/reset-password#token=" in link(sent)
             open_reset_link(page, link(sent))
             assert submit(page, "/reset-password/prove") == 303
             page.locator('[name="new_password"]').fill(ADMIN_RESET)
@@ -355,44 +373,46 @@ def journeys(public, capture, grant, restart, api, in_directory):
             print("PASS: an administrator's Reset password sends a set-password link; only the person chooses the password.", flush=True)
 
             api("/users", {"type": "user", "username": "newcomer", "display_name": "New person", "email": "newcomer@example.test", "send_password_link": True})
-            welcome = message("newcomer@example.test", "Set your Grant password")
-            assert "/reset-password#token=" in link(welcome)
+            welcome = message("newcomer@example.test", "Set your password")
+            # Someone who has never chosen a password gets the welcome page.
+            assert "/enroll#token=" in link(welcome)
             assert "Using it also confirms this email address" in welcome["body"]
             wait_for(lambda: in_directory("newcomer"), "new person's real LDAP projection")
             restart()
-            open_reset_link(page, link(welcome))
+            open_welcome_link(page, link(welcome))
             assert page.locator('[name="new_password"]').count() == 0
-            assert submit(page, "/reset-password/prove") == 303
+            assert submit(page, "/enroll/prove") == 303
             assert page.get_by_role("heading", name="Choose your password").count() == 1
             assert page.locator('[name="current_password"]').count() == 0
-            for invalid in ("Lowercase9", "lowercase9!", "UPPERCASE9!", "NoDigitsHere!", "Password1!", "Aa7!" + "x" * 61, "Aa7!" + "🔑" * 61, "Aa7!" + "x" * 1025):
+            # The character rules are off unless an administrator turns them on.
+            for invalid in ("short7!", "Password1!", "Aa7!" + "x" * 61, "Aa7!" + "🔑" * 61, "Aa7!" + "x" * 1025):
                 page.locator('[name="new_password"]').fill(invalid)
                 page.locator('[name="confirmation"]').fill(invalid)
-                save = page.locator('form[action="/reset-password/complete"] button[type=submit]')
+                save = page.locator('form[action="/enroll/complete"] button[type=submit]')
                 # The live rules catch everything but a common password.
                 assert save.is_disabled() == (invalid != "Password1!")
                 # The server checks again, for a browser without the script.
                 save.evaluate("button => { button.disabled = false; }")
-                assert submit(page, "/reset-password/complete") == 422
+                assert submit(page, "/enroll/complete") == 422
                 if len(invalid) > 64:
                     assert "no more than 64 characters" in page.locator("main").inner_text()
                 assert invalid not in page.content()
-                page.goto(public + "/reset-password")
-            first_password = "Aa7!" + "🔑" * 60
+                page.goto(public + "/enroll")
+            first_password = "lower case words " + "🔑" * 47
             page.locator('[name="new_password"]').fill(first_password)
             page.locator('[name="confirmation"]').fill(first_password)
-            assert submit(page, "/reset-password/complete") == 200
+            assert submit(page, "/enroll/complete") == 200
             login(page, "newcomer", first_password)
             assert 'class="badge good">Confirmed<' in context.request.get(public + "/account").text()
             assert submit(page, "/logout") == 303
-            open_reset_link(page, link(welcome))
-            page.get_by_text("This link has already been used.").wait_for()
-            assert not page.get_by_role("button", name="Continue").is_visible()
-            print("PASS: new-person creation sends a set-password link when asked; the reset page verifies email, enforces composition/64-character boundary, sets the first password, and rejects replay.", flush=True)
+            # The link works once; opened again, it says so and offers Sign in and Forgot password.
+            open_welcome_link(page, link(welcome))
+            used_welcome_link(page)
+            print("PASS: new-person creation sends a welcome link when asked; the welcome page verifies email, enforces the length and common-password rules and the 64-character boundary, sets the first password, and rejects replay.", flush=True)
 
             # An administrator asks bob to verify his address; he confirms with his current password.
             assert api("/users/bob/email-verifications", method="POST")["email"] == "bob@example.test"
-            check = message("bob@example.test", "Verify your Grant email address")
+            check = message("bob@example.test", "Confirm your email address")
             assert "Do not open the link" in check["body"]
             try:
                 api("/users/bob/email-verifications", method="POST")
@@ -409,21 +429,23 @@ def journeys(public, capture, grant, restart, api, in_directory):
 
             print("Waiting for the normal one-minute email allowance.", flush=True)
             time.sleep(61)
-            assert capture.message("bob@example.test", "Set your Grant password") is None
+            assert capture.message("bob@example.test", "Set your password") is None
             api("/users/bob/password-resets", method="POST")
-            invitation = message("bob@example.test", "Set your Grant password")
-            open_reset_link(page, link(invitation))
-            assert submit(page, "/reset-password/prove") == 303
+            invitation = message("bob@example.test", "Set your password")
+            # bob's password was put in the directory, not chosen in Grant,
+            # so his link opens the welcome page; alice's opened the reset page.
+            assert "/enroll#token=" in link(invitation)
+            open_welcome_link(page, link(invitation))
+            assert submit(page, "/enroll/prove") == 303
             page.locator('[name="new_password"]').fill(INVITED)
             page.locator('[name="confirmation"]').fill(INVITED)
-            assert submit(page, "/reset-password/complete") == 200
+            assert submit(page, "/enroll/complete") == 200
             login(page, "bob", INITIAL, 401)
             login(page, "bob", INVITED)
             assert 'class="badge good">Confirmed<' in context.request.get(public + "/account").text()
             assert submit(page, "/logout") == 303
-            open_reset_link(page, link(invitation))
-            page.get_by_text("This link has already been used.").wait_for()
-            assert not page.get_by_role("button", name="Continue").is_visible()
+            open_welcome_link(page, link(invitation))
+            used_welcome_link(page)
             print("PASS: an administrator's set-password link works once, keeps the mailbox verified, and enables LDAP login.", flush=True)
 
             # A person requests a role a service offers from My account; the usual approvers decide.
@@ -440,18 +462,23 @@ def journeys(public, capture, grant, restart, api, in_directory):
                 api("/services/browser", {"status": status}, method="PATCH",
                     headers={"Content-Type": "application/merge-patch+json", "If-Match": '"service-%d"' % revision})
 
+            page.locator("details.asking > summary").first.click()
             assert submit(page, "/account/services/request") == 200
-            page.get_by_role("heading", name="Your requests").wait_for()
-            # The request stays in My requests, and can be withdrawn, after its service is disabled.
+            page.get_by_text("Request sent. You get access once it is approved.").wait_for()
+            # The request stays in Your requests, and can be withdrawn, after its service is disabled.
             service_status("disabled")
             page.goto(public + "/account/services")
             page.get_by_text("No services yet.").wait_for()
-            assert "Browser user" in page.locator("section", has=page.get_by_role("heading", name="Your requests")).inner_text()
-            assert submit(page, "/account/services/withdraw") == 200
+            page.goto(public + "/account/requests")
+            assert "Browser user" in page.locator("section", has=page.get_by_role("heading", name="Waiting for approval")).inner_text()
+            page.get_by_role("link", name="Browser user").click()
+            page.get_by_role("heading", name="Browser user", exact=True).wait_for()
+            assert submit(page, page.url.removeprefix(public) + "/withdraw") == 303
             page.get_by_text("Request withdrawn.").wait_for()
-            page.get_by_text("Cancelled").wait_for()
+            page.get_by_text("Cancelled").first.wait_for()
             service_status("active")
             page.goto(public + "/account/services")
+            page.locator("details.asking > summary").first.click()
             assert submit(page, "/account/services/request") == 200
             pending = [r for r in api("/access-requests")["access_requests"]
                        if r["subject"] == "bob" and r["target"]["name"] == "r_browser_user" and r["status"] == "pending"]
@@ -459,9 +486,11 @@ def journeys(public, capture, grant, restart, api, in_directory):
             api("/access-requests/" + pending[0]["uid"] + "/decisions", {"type": "approval_decision", "decision": "approve"})
             page.goto(public + "/account/services")
             page.get_by_text("You have this").wait_for()
-            assert page.locator('form[action="/account/services/request"]').count() == 0
+            # A role held until a day can be kept longer, not asked for again.
+            asks = [t.strip() for t in page.locator("details.asking > summary").all_inner_texts()]
+            assert all(t == "Ask to keep it longer" for t in asks), asks
             assert submit(page, "/logout") == 303
-            print("PASS: My account lists services and the person's requests; they request a role, withdraw it after the service is disabled, and an approval grants it.", flush=True)
+            print("PASS: My account lists services and the person's requests; they request a role, withdraw it on its page after the service is disabled, and an approval grants it.", flush=True)
 
             # A group turns self-service password reset off for bob: Forgot
             # password emails him why instead of a link, My account says so,
@@ -479,7 +508,7 @@ def journeys(public, capture, grant, restart, api, in_directory):
             page.goto(public + "/forgot-password")
             page.locator('[name="username"]').fill("bob")
             assert submit(page, "/forgot-password") == 202
-            notice = message("bob@example.test", "Your Grant password was not reset")
+            notice = message("bob@example.test", "Your password was not reset")
             assert reason in notice["body"] and "#token=" not in notice["body"]
             login(page, "bob", INVITED)
             page.goto(public + "/account/password")
@@ -500,7 +529,7 @@ def journeys(public, capture, grant, restart, api, in_directory):
             login(page, "bob", INVITED, 401)
             login(page, "bob", HANDED)
             assert submit(page, "/logout") == 303
-            made = message("bob@example.test", "A password reset link was made for your Grant account")
+            made = message("bob@example.test", "A password reset link was made for your account")
             assert "#token=" not in made["body"] and "administrator" in made["body"]
             open_reset_link(page, handed["link"])
             page.get_by_text("This link has already been used.").wait_for()

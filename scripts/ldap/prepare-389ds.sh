@@ -82,12 +82,15 @@ admin=(-x -H "$uri" -D "$LDAP_ADMIN_DN" -y "$work/admin-password" -o nettimeout=
 grant=(-x -H "$uri" -D "$LDAP_BIND_DN" -y "$work/grant-password" -o nettimeout=5)
 b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
 
+# Grant reads every person and group in one paged search per base, more than
+# 389 DS's default 2000 entries; its own account has no search limits.
+limits=(nsSizeLimit nsLookThroughLimit nsPagedSizeLimit nsPagedLookThroughLimit)
 # Read one entry. Missing entries are valid during planning; other failures
 # stop before writes. Suppress raw diagnostics, which may include supplied data.
 read_entry() {
   current_dn=$1
   if current=$(ldapsearch "${admin[@]}" -LLL -o ldif-wrap=no -l 30 \
-    -b "$current_dn" -s base '(objectClass=*)' '*' passwordAdminDN pwdPolicySubentry 2>"$work/error"); then
+    -b "$current_dn" -s base '(objectClass=*)' '*' passwordAdminDN pwdPolicySubentry "${limits[@]}" 2>"$work/error"); then
     [[ -n $current ]] || fail 'The administrator could not read an expected directory entry.'
     exists=true
   else
@@ -288,6 +291,7 @@ cosAttribute: pwdpolicysubentry default operational
 cosTemplateDn: $template_dn
 LDIF
 
+for limit in "${limits[@]}"; do modify "$LDAP_BIND_DN" replace "$limit" -1; done
 modify cn=config replace nsslapd-pwpolicy-local on
 modify cn=config replace nsslapd-pwpolicy-inherit-global off
 modify cn=config replace nsslapd-dynamic-plugins on
@@ -311,6 +315,32 @@ readers="(version 3.0; acl \"Grant LDAP readers\"; allow (read, search, compare)
 modify "$LDAP_SUFFIX" add aci "(targetattr=\"$readable\")$readers"
 modify "$LDAP_SUFFIX" delete aci "(targetattr!=\"userPassword\")$readers"
 modify "$LDAP_SUFFIX" delete aci "(targetattr!=\"userPassword\")${readers/Grant LDAP readers/LDAP readers read the directory}"
+
+# Report, and leave, rules that let every client, or every account, read below
+# the suffix: through them more than g_ldap_reader read people's details.
+ldapsearch "${admin[@]}" -LLL -o ldif-wrap=no -l 30 -b "$LDAP_SUFFIX" '(aci=*)' aci >"$work/rules" 2>"$work/error" ||
+  fail 'Cannot read the access rules below the suffix.'
+rule_dn=''
+while IFS= read -r line; do
+  case $line in
+    dn::*) rule_dn=$(printf '%s' "${line#dn:: }" | base64 -d); continue ;;
+    dn:*) rule_dn=${line#dn: }; continue ;;
+    [aA][cC][iI]::*) rule=$(printf '%s' "${line#*:: }" | base64 -d) ;;
+    [aA][cC][iI]:*) rule=${line#*: } ;;
+    *) continue ;;
+  esac
+  lower=${rule,,}; lower=${lower// /}
+  [[ $lower == *'allow('* ]] || continue
+  rights=${lower#*allow(}; rights=${rights%%)*}
+  [[ ,$rights, == *,read,* || ,$rights, == *,search,* || ,$rights, == *,all,* ]] || continue
+  case $lower in
+    *'userdn="ldap:///anyone"'*) who='Any client, signed in or not,' ;;
+    *'userdn="ldap:///all"'*) who='Every account' ;;
+    *) continue ;;
+  esac
+  name=${rule#*acl \"}; name=${name%%\"*}
+  printf 'Note: %s can read below %s through the rule "%s". Preparation leaves it; remove it if only g_ldap_reader should read.\n' "$who" "$rule_dn" "$name"
+done < "$work/rules"
 
 if [[ $mode == --dry-run ]]; then printf 'Preview only; nothing changed.\n'; exit 0; fi
 if [[ -s $work/add.ldif ]]; then

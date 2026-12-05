@@ -55,6 +55,20 @@ func TestNativePersonPassword389DS(t *testing.T) {
 	}
 	initial := "original orbit fern harbor 19"
 	next := "  É 🔑 New native password 7!  "
+	// A directory sync doesn't write to gets no password and no policy.
+	w.OnlyWhereSynced(func(context.Context, string) (bool, error) { return false, nil })
+	// The log names the reason; the error stays ErrPersonDirectory.
+	if err := w.ProjectPolicy(ctx, p); !errors.Is(err, ErrNotSyncedHere) || !errors.Is(err, ErrPersonDirectory) {
+		t.Fatalf("policy for a directory sync doesn't write to: %v", err)
+	}
+	if outcome, err := w.WritePassword(ctx, "alice", "", next, p); outcome != accountstate.NotSent || !errors.Is(err, ErrPersonDirectory) {
+		t.Fatalf("password for a directory sync doesn't write to: %s %v", outcome, err)
+	}
+	var asked string
+	w.OnlyWhereSynced(func(_ context.Context, identity string) (bool, error) { asked = identity; return true, nil })
+	if err := w.ProjectPolicy(ctx, p); err != nil || !strings.Contains(asked, directory.UsersBaseDN) {
+		t.Fatalf("policy for the directory sync writes to: %v, asked about %q", err, asked)
+	}
 	if err := w.VerifyCurrent(ctx, "alice", "wrong", p); !errors.Is(err, ErrPersonCurrent) {
 		t.Fatalf("wrong current: %v", err)
 	}

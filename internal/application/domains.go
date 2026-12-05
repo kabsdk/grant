@@ -201,6 +201,54 @@ func (s *Service) CreateDomain(ctx context.Context, cmd CreateDomain) (Domain, e
 	return out, err
 }
 
+// DomainPatch changes how a domain is shown. Its name and place never change.
+type DomainPatch struct {
+	ID, DisplayName, Description string
+	ExpectedRevision             int64
+}
+
+// PatchDomain changes a domain's display name and description. The domain's
+// own owners may do it; the built-in domains stay as they are.
+func (s *Service) PatchDomain(ctx context.Context, cmd DomainPatch) (Domain, error) {
+	cmd.DisplayName, cmd.Description = clean(cmd.DisplayName), clean(cmd.Description)
+	if err := required("display_name", cmd.DisplayName); err != nil {
+		return Domain{}, err
+	}
+	var out Domain
+	err := s.transact(ctx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT `+domainColumns+` FROM domains WHERE id=$1 FOR UPDATE`, cmd.ID).Scan(domainTargets(&out)...)
+		if err != nil {
+			return databaseError(scanNotFound(err, "domain"), "domain")
+		}
+		if out.Builtin {
+			return &AppError{Kind: KindImmutable, Message: "the " + displayPath(out.Path) + " domain is built in and can't be changed"}
+		}
+		// A retired domain has no owners left to ask, so this comes first.
+		if out.Status != "active" {
+			return &AppError{Kind: KindConflict, Message: "domain " + out.Path + " is retired; restore it first"}
+		}
+		if err := authorize(ctx, tx, ActionManageDomains, Scope{DomainID: out.ID}); err != nil {
+			return err
+		}
+		if cmd.ExpectedRevision != 0 && out.Revision != cmd.ExpectedRevision {
+			return precondition("domain")
+		}
+		if cmd.DisplayName == out.DisplayName && cmd.Description == out.Description {
+			return nil
+		}
+		data := map[string]string{"domain_id": out.ID}
+		noteChange(data, "display_name", out.DisplayName, cmd.DisplayName)
+		noteChange(data, "description", out.Description, cmd.Description)
+		err = tx.QueryRow(ctx, `UPDATE domains SET display_name=$2,description=$3,revision=revision+1,updated_at=transaction_timestamp()
+			WHERE id=$1 RETURNING `+domainColumns, out.ID, cmd.DisplayName, cmd.Description).Scan(domainTargets(&out)...)
+		if err != nil {
+			return databaseError(err, "domain")
+		}
+		return s.recordGeneric(ctx, tx, "domain.updated", data)
+	})
+	return out, err
+}
+
 func (s *Service) ListDomains(ctx context.Context) ([]Domain, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+domainColumns+` FROM domains ORDER BY CASE WHEN path='' THEN 0 ELSE 1 END,path`)
 	if err != nil {
@@ -344,6 +392,9 @@ func (s *Service) addOwner(ctx context.Context, tx pgx.Tx, domain Domain, userna
 	if err := authorizeOwners(ctx, tx, domain); err != nil {
 		return err
 	}
+	if err := requireConfirmed(ctx, tx); err != nil {
+		return err
+	}
 	if err := validateMachineName("username", username); err != nil {
 		return err
 	}
@@ -396,6 +447,9 @@ func (s *Service) RemoveDomainOwner(ctx context.Context, path, username string) 
 			return err
 		}
 		if err := authorizeOwners(ctx, tx, domain); err != nil {
+			return err
+		}
+		if err := requireConfirmed(ctx, tx); err != nil {
 			return err
 		}
 		var userID string

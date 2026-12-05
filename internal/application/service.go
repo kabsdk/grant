@@ -38,6 +38,12 @@ const (
 	// KindUnavailable means Grant is missing something it needs, such as the
 	// key for service-account passwords.
 	KindUnavailable ErrorKind = "unavailable"
+	// KindRateLimited means the caller did this too often; trying again
+	// later works.
+	KindRateLimited ErrorKind = "rate_limited"
+	// KindUnconfirmed refuses a sensitive change until the person at a
+	// Management session confirms it's them (ConfirmedFor).
+	KindUnconfirmed ErrorKind = "unconfirmed"
 )
 
 type AppError struct {
@@ -54,15 +60,18 @@ func IsKind(err error, kind ErrorKind) bool {
 }
 
 type Service struct {
-	pool           *pgxpool.Pool
-	recorder       change.Recorder
-	posixRange     POSIXIDRange
-	signInMethod   string
-	signInRevision int64
-	ldapPassword   LDAPPasswordVerifier
-	oidcIdentity   OIDCIdentityProvider
+	pool          *pgxpool.Pool
+	recorder      change.Recorder
+	posixRange    POSIXIDRange
+	posixDefaults POSIXDefaults
+	// reservedUsernames are refused for new accounts.
+	reservedUsernames map[string]bool
+	signInMethod      string
+	signInRevision    int64
+	ldapPassword      LDAPPasswordVerifier
+	oidcIdentity      OIDCIdentityProvider
 	// administratorPasswordHash is configured once at process startup from
-	// GRANT_ADMIN_PASSWORD. It is deliberately never read from or written to
+	// management_ui.admin_password. It is deliberately never read from or written to
 	// PostgreSQL.
 	administratorPasswordHash string
 	// passwordCipher encrypts service-account passwords; nil when no key is
@@ -71,6 +80,7 @@ type Service struct {
 	personOnboarding   PersonOnboarding
 	resetLinks         PersonResetLinks
 	personVerification PersonVerification
+	accessNotices      AccessNotices
 	// ldapSyncWake asks this process's LDAP sync to run now instead of at its
 	// next interval.
 	ldapSyncWake chan struct{}
@@ -107,6 +117,10 @@ func NewWithCapacity(ctx context.Context, databaseURL string, recorder change.Re
 		}
 		config.MaxConns = max
 	}
+	// No statement of management's runs this long; one that does is stuck,
+	// and ends instead of holding a connection.
+	config.ConnConfig.RuntimeParams["application_name"] = "grant-management"
+	config.ConnConfig.RuntimeParams["statement_timeout"] = "30000"
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("configure database: %w", err)
@@ -115,17 +129,16 @@ func NewWithCapacity(ctx context.Context, databaseURL string, recorder change.Re
 		pool.Close()
 		return nil, fmt.Errorf("connect to database: %w", err)
 	}
-	if recorder == nil {
-		recorder = change.NoopRecorder{}
-	}
-	return &Service{pool: pool, recorder: recorder, posixRange: defaultPOSIXIDRange(), ldapSyncWake: make(chan struct{}, 1)}, nil
+	return NewWithPool(pool, recorder), nil
 }
 
 func NewWithPool(pool *pgxpool.Pool, recorder change.Recorder) *Service {
 	if recorder == nil {
 		recorder = change.NoopRecorder{}
 	}
-	return &Service{pool: pool, recorder: recorder, posixRange: defaultPOSIXIDRange(), ldapSyncWake: make(chan struct{}, 1)}
+	s := &Service{pool: pool, recorder: recorder, posixRange: defaultPOSIXIDRange(), posixDefaults: DefaultPOSIXDefaults(), ldapSyncWake: make(chan struct{}, 1)}
+	s.SetReservedUsernames(nil)
+	return s
 }
 
 // Ready reports whether management can serve: PostgreSQL answers within a

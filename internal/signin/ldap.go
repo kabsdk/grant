@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"grant/internal/accountstate"
 	"grant/internal/application"
 	"grant/internal/ldapreconcile"
 
@@ -14,6 +15,8 @@ import (
 
 // LDAPPasswordVerifier searches with Grant's bind account and verifies the
 // password on a second connection as the person, using the configured transport.
+// An error that isn't the directory refusing the password wraps
+// accountstate.ErrDirectoryUnavailable.
 type LDAPPasswordVerifier struct {
 	config ldapreconcile.Config
 }
@@ -28,20 +31,20 @@ func (v *LDAPPasswordVerifier) VerifyPassword(ctx context.Context, username, pas
 	}
 	service, err := v.dial(ctx)
 	if err != nil {
-		return err
+		return unavailable(err)
 	}
 	defer service.Close()
 	stopService := context.AfterFunc(ctx, func() { service.Close() })
 	defer stopService()
 	if err := service.Bind(v.config.BindDN, v.config.BindPassword); err != nil {
-		return fmt.Errorf("bind search account: %w", err)
+		return unavailable(fmt.Errorf("bind search account: %w", err))
 	}
 	filter := "(&" + v.config.UserFilter + "(" + v.config.UsernameAttribute + "=" + ldap.EscapeFilter(username) + "))"
 	request := ldap.NewSearchRequest(v.config.UsersBaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases,
 		2, int(v.config.OperationTimeout.Seconds()), false, filter, []string{v.config.UsernameAttribute}, nil)
 	result, err := service.Search(request)
 	if err != nil {
-		return fmt.Errorf("search person: %w", err)
+		return unavailable(fmt.Errorf("search person: %w", err))
 	}
 	// A username without one exact entry still costs one bind, as the
 	// sign-in timing entry, so the answer takes as long as a wrong password
@@ -70,12 +73,15 @@ func (v *LDAPPasswordVerifier) VerifyPassword(ctx context.Context, username, pas
 	// Exactly one bind on this connection, whether or not the lookup worked.
 	person, err := v.dial(ctx)
 	if err != nil {
-		return err
+		return unavailable(err)
 	}
 	defer person.Close()
 	stopPerson := context.AfterFunc(ctx, func() { person.Close() })
 	defer stopPerson()
 	bindErr := person.Bind(bindDN, password)
+	if bindErr != nil && !refused(bindErr) {
+		return unavailable(fmt.Errorf("bind person: %w", bindErr))
+	}
 	if lookupErr != nil {
 		return lookupErr
 	}
@@ -83,6 +89,19 @@ func (v *LDAPPasswordVerifier) VerifyPassword(ctx context.Context, username, pas
 		return fmt.Errorf("bind person: %w", bindErr)
 	}
 	return nil
+}
+
+func unavailable(err error) error {
+	return fmt.Errorf("%w: %w", accountstate.ErrDirectoryUnavailable, err)
+}
+
+// refused reports whether the directory answered a bind with a refusal, such
+// as wrong credentials or a locked account, rather than being busy or out of
+// reach. Result codes from 200 up are the client library's own.
+func refused(err error) bool {
+	var answer *ldap.Error
+	return errors.As(err, &answer) && answer.ResultCode < 200 &&
+		answer.ResultCode != ldap.LDAPResultBusy && answer.ResultCode != ldap.LDAPResultUnavailable
 }
 
 // dial opens a bounded connection using the configured transport.

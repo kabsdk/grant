@@ -1,13 +1,10 @@
-{{define "reset_link"}}{{template "head" .}}
-<h1>Reset link for <code>{{.Data.Username}}</code></h1>
-<p>Hand this link to {{.Data.Username}} yourself: in person, or over a channel you trust that isn't their email. With it they choose a new password; nobody else does.</p>
-<button type="button" class="copy-field" data-copy title="Click to copy"><code>{{.Data.Link}}</code><span class="copy-label" aria-live="polite"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M5 1h7a2 2 0 0 1 2 2v8h-1.5V3a.5.5 0 0 0-.5-.5H5zM3 4h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2m0 1.5a.5.5 0 0 0-.5.5v7a.5.5 0 0 0 .5.5h6a.5.5 0 0 0 .5-.5V6a.5.5 0 0 0-.5-.5z"/></svg> Copy</span></button>
-<script src="/static/copy.js" defer></script>
-<ul class="compact-list">
-<li>It works once, until {{.Data.ExpiresAt.UTC.Format "2006-01-02 15:04 UTC"}} (30 minutes), and replaces any earlier link.</li>
-<li>Grant shows it only now: it isn't stored, emailed or logged. If you lose it, make another one.</li>
-<li>Opening it doesn't confirm {{.Data.Username}}'s email address.</li>
-<li>{{if .Data.Notified}}Grant emails {{.Data.Username}}'s confirmed address a notice, without the link, that you made it.{{else}}{{.Data.Username}} has no confirmed email address, so nobody is told by email.{{end}} The history of {{.Data.Username}} records that you made it.</li>
-</ul>
-<div class="actions"><a class="button secondary" href="/users/{{.Data.UserID}}">Back to {{.Data.Username}}</a></div>
+{{define "reset_link"}}{{template "head" .}}{{$d := .Data}}
+{{template "taskhead" (dict "URL" (printf "/users/%s/password" $d.UserID) "Label" $d.Username "Title" (printf "Reset link for %s" $d.Username))}}
+<div class="panel pad"><p class="lead">Hand it to {{$d.Username}} yourself, in person or over a channel you trust that isn't their email. With it they choose a new password.</p>
+<button type="button" class="copy-field" data-copy title="Click to copy"><code>{{$d.Link}}</code><span class="copy-label" aria-live="polite">{{icon "copy"}}Copy</span></button>
+<ul class="plainlist note">
+<li>Works once, until {{stamp $d.ExpiresAt}}, and replaces any earlier link.</li>
+<li>Shown only now: not stored, emailed or logged. If you lose it, make another.</li>
+<li>Opening it doesn't confirm the email address.</li>
+<li>{{if $d.Notified}}{{$d.Username}} gets an email, without the link, saying you made it.{{else}}{{$d.Username}} has no confirmed address, so nobody is told by email.{{end}}</li></ul></div>
 {{template "foot" .}}{{end}}

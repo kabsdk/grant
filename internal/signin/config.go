@@ -22,4 +22,10 @@ type OIDCConfig struct {
 	// ForceLogin makes the provider ask for the username and password on
 	// every sign-in instead of reusing its session.
 	ForceLogin bool
+	// RequiredACR, when set, asks the provider for one of these
+	// authentication context classes (acr_values) and refuses an ID token
+	// whose acr claim isn't one of them (OpenID Connect Core 1.0, 2 and
+	// 3.1.2.1). With a class that means a second factor, Grant can require
+	// one from the provider.
+	RequiredACR []string
 }

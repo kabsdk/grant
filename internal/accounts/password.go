@@ -232,8 +232,8 @@ func (s *Service) queuePasswordChanged(ctx context.Context, tx pgx.Tx, uid strin
 	var workflow string
 	var expires time.Time
 	if err := tx.QueryRow(ctx, `INSERT INTO account_workflows(user_id,purpose,state,email_version,credential_version,recovery_version,lifecycle_version,previous_email,expires_at,ended_at)
-	 SELECT user_id,'password_change','completed',email_version,credential_version,recovery_version,lifecycle_version,$2,clock_timestamp()+interval '24 hours',clock_timestamp()
-	 FROM account_security_state WHERE user_id=$1 RETURNING id::text,expires_at`, uid, email).Scan(&workflow, &expires); err != nil {
+	 SELECT user_id,'password_change','completed',email_version,credential_version,recovery_version,lifecycle_version,$2,clock_timestamp()+make_interval(secs=>$3),clock_timestamp()
+	 FROM account_security_state WHERE user_id=$1 RETURNING id::text,expires_at`, uid, email, accountstate.LinkLifetime.Seconds()).Scan(&workflow, &expires); err != nil {
 		return err
 	}
 	return s.mail.Enqueue(ctx, tx, accountmail.Binding{ID: string(p.CorrelationID()), UserID: uid, WorkflowID: workflow, Purpose: "password_changed", ExpiresAt: expires}, email, "")

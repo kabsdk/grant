@@ -20,6 +20,8 @@ type Role struct {
 	DirectAdd         bool
 	// Builtin marks r_iam_user, which every user has and can't be changed.
 	Builtin bool
+	// TimeLimit is as on groups.
+	TimeLimit string
 }
 
 func (r Role) Active() bool { return r.Status == "active" }

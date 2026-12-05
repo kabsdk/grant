@@ -211,7 +211,7 @@ assert sql("SELECT count(*) FROM users WHERE kind='person' AND NOT is_break_glas
 
 def welcome_messages():
     messages = mailbox()["messages"]
-    return [m for m in messages if m["Subject"] == "Set your Grant password"]
+    return [m for m in messages if m["Subject"] == "Set your password"]
 
 for attempt in range(60):
     if len(welcome_messages()) == 2:
@@ -235,14 +235,14 @@ if MODE == "fresh":
     with urllib.request.urlopen(MAIL_URL + "/api/v1/message/" + message["ID"], timeout=5) as response:
         body = json.load(response)["Text"]
     assert "(username alice)" in body and "Do not open the link" in body
-    links = re.findall(r"http://[^\s<>]+/reset-password#token=([A-Za-z0-9_-]{43})", body)
+    links = re.findall(r"http://[^\s<>]+/enroll#token=([A-Za-z0-9_-]{43})", body)
     assert len(links) == 1
     signup, _cookies = make_browser(PUBLIC_ORIGIN)
-    proof = Forms(signup("/reset-password")).forms["/reset-password/prove"]
+    proof = Forms(signup("/enroll")).forms["/enroll/prove"]
     proof["token"] = links[0]
-    setup = Forms(signup("/reset-password/prove", proof)).forms["/reset-password/complete"]
+    setup = Forms(signup("/enroll/prove", proof)).forms["/enroll/complete"]
     setup["new_password"] = setup["confirmation"] = PASSWORD
-    signup("/reset-password/complete", setup)
+    signup("/enroll/complete", setup)
     assert sql("SELECT verified_email_version=email_version FROM account_security_state s JOIN users u ON u.id=s.user_id WHERE u.username='alice'") == "t"
     browser()
     assert mailbox()["total"] == 2

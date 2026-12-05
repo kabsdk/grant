@@ -9,19 +9,13 @@ import (
 	"grant/internal/application"
 )
 
-type domainListData struct{ Domains []application.Domain }
-
-type domainDetailData struct {
-	application.DomainDetail
-	// Parent holds what the viewer may do in the domain above: changing the
-	// owners and retiring happen there. For the root domain it is the root.
-	Parent  map[string]bool
-	History historyData
-}
-
+// domainFormData fills the domain form. With an ID it edits that domain,
+// whose path and title it shows.
 type domainFormData struct {
 	Parent, Name, DisplayName, Description, Owners string
 	Domains                                        []application.Domain
+	ID, Path, Title                                string
+	Revision                                       int64
 }
 
 type delegationFormData struct {
@@ -43,37 +37,21 @@ type actionChoice struct {
 	WholeDomain bool
 }
 
-func (u *UI) domains(w http.ResponseWriter, r *http.Request) {
-	values, err := u.app.ListDomains(r.Context())
-	if err != nil {
-		u.appError(w, r, err, "/")
-		return
-	}
-	u.render(w, r, http.StatusOK, "domain_list", page{Title: "Domains", Data: domainListData{Domains: values}})
-}
-
-func (u *UI) domainDetail(w http.ResponseWriter, r *http.Request) {
-	detail, err := u.app.GetDomainDetailByID(r.Context(), r.PathValue("id"))
+// domainAt opens a domain by its path, so a page can link a domain it knows
+// only by path: /domain/ is the root.
+func (u *UI) domainAt(w http.ResponseWriter, r *http.Request) {
+	d, err := u.app.FindDomainByPath(r.Context(), r.PathValue("path"))
 	if err != nil {
 		u.appError(w, r, err, "/domains")
 		return
 	}
-	parent := detail.Domain.ParentID
-	if parent == "" {
-		parent = application.RootDomainID
-	}
-	data := domainDetailData{DomainDetail: detail, Parent: u.permissions(r, "domain", parent)}
-	data.History, err = u.optionalHistory(r.Context(), "domain", detail.Domain.ID, "/domains/"+detail.Domain.ID+"/history")
-	if err != nil {
-		u.appError(w, r, err, "/domains")
-		return
-	}
-	u.render(w, r, http.StatusOK, "domain_detail", page{Title: displayPath(detail.Domain.Path), Data: data, Can: u.permissions(r, "domain", detail.Domain.ID)})
+	http.Redirect(w, r, "/domains/"+d.ID, http.StatusSeeOther)
 }
 
+// displayPath names a domain by its path; the root has none, so it is "Root".
 func displayPath(path string) string {
 	if path == "" {
-		return "Root domain"
+		return "Root"
 	}
 	return path
 }
@@ -93,7 +71,51 @@ func (u *UI) renderDomainForm(w http.ResponseWriter, r *http.Request, status int
 			data.Domains = append(data.Domains, domain)
 		}
 	}
-	u.render(w, r, status, "domain_form", page{Title: "Create domain", Error: message, Data: data})
+	u.render(w, r, status, "domain_form", page{Title: "Create domain", Error: message, Data: data, Nav: "domains"})
+}
+
+func (u *UI) domainEdit(w http.ResponseWriter, r *http.Request) {
+	detail, err := u.app.GetDomainDetailByID(r.Context(), r.PathValue("id"))
+	if err != nil {
+		u.appError(w, r, err, "/domains")
+		return
+	}
+	d := detail.Domain
+	if !u.permissions(r, "domain", d.ID)[application.ActionManageDomains] {
+		u.forbidden(w, r)
+		return
+	}
+	u.renderDomainEdit(w, r, http.StatusOK, domainFormData{ID: d.ID, Path: d.Path, Title: d.DisplayName, DisplayName: d.DisplayName,
+		Description: d.Description, Revision: d.Revision}, "")
+}
+
+func (u *UI) renderDomainEdit(w http.ResponseWriter, r *http.Request, status int, data domainFormData, message string) {
+	u.render(w, r, status, "domain_form", page{Title: "Edit " + data.Title, Error: message, Data: data, Nav: "domains"})
+}
+
+func (u *UI) domainSave(w http.ResponseWriter, r *http.Request) {
+	if !u.mutationOK(w, r) {
+		return
+	}
+	detail, err := u.app.GetDomainDetailByID(r.Context(), r.PathValue("id"))
+	if err != nil {
+		u.appError(w, r, err, "/domains")
+		return
+	}
+	d := detail.Domain
+	data := domainFormData{ID: d.ID, Path: d.Path, Title: d.DisplayName, DisplayName: r.PostForm.Get("display_name"),
+		Description: r.PostForm.Get("description"), Revision: d.Revision}
+	rev, err := revision(r)
+	if err == nil {
+		data.Revision = rev
+		_, err = u.app.PatchDomain(r.Context(), application.DomainPatch{ID: d.ID, DisplayName: data.DisplayName, Description: data.Description,
+			ExpectedRevision: rev})
+	}
+	if err != nil {
+		u.renderDomainEdit(w, r, statusFor(err), data, errorMessage(err))
+		return
+	}
+	u.done(w, r, "/domains/"+d.ID, "Saved "+d.Path+".")
 }
 
 func (u *UI) domainCreate(w http.ResponseWriter, r *http.Request) {
@@ -104,21 +126,14 @@ func (u *UI) domainCreate(w http.ResponseWriter, r *http.Request) {
 		Description: r.PostForm.Get("description"), Owners: r.PostForm.Get("owners")}
 	value, err := u.app.CreateDomain(r.Context(), application.CreateDomain{Parent: data.Parent, Name: data.Name,
 		DisplayName: data.DisplayName, Description: data.Description, Owners: splitNames(data.Owners)})
+	if u.confirmFirst(w, r, err, r.URL.RequestURI()) {
+		return
+	}
 	if err != nil {
 		u.renderDomainForm(w, r, statusFor(err), data, errorMessage(err))
 		return
 	}
 	http.Redirect(w, r, "/domains/"+value.ID, http.StatusSeeOther)
-}
-
-func (u *UI) domainHistory(w http.ResponseWriter, r *http.Request) {
-	domain, err := u.app.GetDomainDetailByID(r.Context(), r.PathValue("id"))
-	if err != nil {
-		u.appError(w, r, err, "/domains")
-		return
-	}
-	base := "/domains/" + domain.Domain.ID
-	u.renderEntityHistory(w, r, "domain", domain.Domain.ID, displayPath(domain.Domain.Path), base, base+"/history")
 }
 
 func (u *UI) domainOwnerAdd(w http.ResponseWriter, r *http.Request) {
@@ -128,7 +143,7 @@ func (u *UI) domainOwnerRemove(w http.ResponseWriter, r *http.Request) {
 	u.domainOwner(w, r, false)
 }
 func (u *UI) domainOwner(w http.ResponseWriter, r *http.Request, add bool) {
-	back := "/domains/" + r.PathValue("id")
+	back := "/domains/" + r.PathValue("id") + "/owners"
 	if !u.mutationOK(w, r) {
 		return
 	}
@@ -189,13 +204,24 @@ func (u *UI) domainStatus(w http.ResponseWriter, r *http.Request) {
 		u.appError(w, r, err, back)
 		return
 	}
-	http.Redirect(w, r, back, http.StatusSeeOther)
+	message := "Restored, empty."
+	if r.PostForm.Get("status") == "retired" {
+		message = "Retired. Its owners and delegations ended."
+	}
+	u.done(w, r, back, message)
 }
 
 func (u *UI) delegationNew(w http.ResponseWriter, r *http.Request) {
 	detail, err := u.app.GetDomainDetailByID(r.Context(), r.PathValue("id"))
 	if err != nil {
 		u.appError(w, r, err, "/domains")
+		return
+	}
+	if !u.confirmedOr(w, r) {
+		return
+	}
+	if !u.permissions(r, "domain", detail.Domain.ID)[application.ActionDelegate] {
+		u.forbidden(w, r)
 		return
 	}
 	key, err := randomFormKey()
@@ -270,10 +296,13 @@ func (u *UI) delegationCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	cmd.RequestHash = formHash(cmd)
 	if _, err := u.app.CreateDelegation(r.Context(), cmd); err != nil {
+		if u.confirmFirst(w, r, err, "/domains/"+url.PathEscape(detail.Domain.ID)+"/delegations/new") {
+			return
+		}
 		u.renderDelegationForm(w, r, statusFor(err), data, errorMessage(err))
 		return
 	}
-	http.Redirect(w, r, "/domains/"+url.PathEscape(detail.Domain.ID), http.StatusSeeOther)
+	u.done(w, r, "/domains/"+url.PathEscape(detail.Domain.ID)+"/delegations", "Delegated to everyone with "+data.Role+".")
 }
 
 func (u *UI) delegationEnd(w http.ResponseWriter, r *http.Request) {
@@ -285,12 +314,12 @@ func (u *UI) delegationEnd(w http.ResponseWriter, r *http.Request) {
 		u.appError(w, r, err, "/domains")
 		return
 	}
-	back := "/domains/" + delegation.DomainID
+	back := "/domains/" + delegation.DomainID + "/delegations"
 	if _, err := u.app.EndDelegation(r.Context(), delegation.ID); err != nil {
 		u.appError(w, r, err, back)
 		return
 	}
-	http.Redirect(w, r, back, http.StatusSeeOther)
+	u.done(w, r, back, "Ended. Its holders can't do that work here any more.")
 }
 
 // splitNames reads names separated by commas, spaces, or lines.

@@ -17,8 +17,11 @@ import (
 	"time"
 
 	"grant/internal/accounts"
+	"grant/internal/accountstate"
 	"grant/internal/application"
+	"grant/internal/buildinfo"
 	"grant/internal/change"
+	"grant/internal/clock"
 	"grant/internal/config"
 	"grant/internal/httpapi"
 	"grant/internal/httpui"
@@ -28,7 +31,7 @@ import (
 	"grant/internal/signin"
 )
 
-const usage = `usage: grant [--config FILE] [serve | admin | credentials | ldap]
+const usage = `usage: grant [--config FILE] [serve | admin | credentials | users | ldap]
 
 Grant reads its settings from FILE, by default ` + config.DefaultPath
 
@@ -51,6 +54,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if cfg.TimeZone != nil {
+		clock.SetZone(cfg.TimeZone)
+	}
 	databaseURL := cfg.DatabaseURL
 	command, args := "serve", flags.Args()
 	if len(args) > 0 {
@@ -60,16 +66,26 @@ func run() error {
 	case "admin":
 		ctx = change.WithCredential(change.WithSource(ctx, "cli"), "cli", "")
 		return adminCommand(ctx, databaseURL, args)
+	case "users":
+		ctx = change.WithCredential(change.WithSource(ctx, "cli"), "cli", "")
+		if len(args) == 2 && args[0] == "pseudonymise" {
+			return pseudonymise(ctx, databaseURL, args[1])
+		}
+		return errors.New(usersUsage)
 	case "credentials":
 		ctx = change.WithCredential(change.WithSource(ctx, "cli"), "cli", "")
 		if len(args) == 2 && args[0] == "unlink-oidc" {
 			return unlinkOIDC(ctx, databaseURL, args[1])
+		}
+		if len(args) == 2 && args[0] == "allow-oidc-link" {
+			return allowOIDCLink(ctx, databaseURL, args[1])
 		}
 		return errors.New(credentialsUsage)
 	case "serve":
 		if len(args) > 0 {
 			return errors.New(usage)
 		}
+		log.Printf("Grant %s starting", buildinfo.Version)
 		// Grant upgrades its own database when it starts, as Grafana and
 		// Gitea do. Back up before deploying a new release.
 		if err := grantpostgres.Migrate(ctx, databaseURL); err != nil {
@@ -96,7 +112,7 @@ func run() error {
 		if administrator.Created {
 			log.Printf("created the built-in %s account as root owner; it signs in with management_ui.admin_password", administrator.Username)
 		}
-		if err := configurePOSIXIDRange(svc, cfg); err != nil {
+		if err := configurePOSIX(svc, cfg); err != nil {
 			return err
 		}
 		signInConfig := cfg.Management.SignIn
@@ -106,6 +122,7 @@ func run() error {
 		switch signInConfig.Method {
 		case signin.MethodLDAP:
 			authConfig := cfg.LDAP
+			authConfig.OperationTimeout = min(authConfig.OperationTimeout, accountstate.DirectoryCheckBudget)
 			ldapPassword = signin.NewLDAPPasswordVerifier(authConfig)
 			identitySettings = append(identitySettings, authConfig.URL, authConfig.UsersBaseDN,
 				authConfig.UsernameAttribute, authConfig.UserFilter, authConfig.BindDN, authConfig.CAFile, strconv.FormatBool(authConfig.StartTLS))
@@ -128,7 +145,7 @@ func run() error {
 		if cfg.SelfService != nil {
 			selfServiceSignIn := cfg.SelfService.SignIn
 			authConfig := cfg.LDAP
-			authConfig.OperationTimeout = 2 * time.Second
+			authConfig.OperationTimeout = min(authConfig.OperationTimeout, accountstate.DirectoryCheckBudget)
 			accountLDAPPassword = signin.NewLDAPPasswordVerifier(authConfig)
 			identitySettings = append(identitySettings, cfg.SelfService.Site.Origin, "selfservice-"+selfServiceSignIn.Method,
 				selfServiceSignIn.OIDC.Issuer, selfServiceSignIn.OIDC.ClientID, selfServiceSignIn.OIDC.UsernameClaim,
@@ -151,14 +168,18 @@ func run() error {
 		var nativeWriter *ldapreconcile.NativePersonPasswordWriter
 		if cfg.SelfService != nil {
 			nativeWriter = ldapreconcile.NewNativePersonPasswordWriter(cfg.SelfService.Passwords)
+			nativeWriter.OnlyWhereSynced(svc.LDAPSyncedHere)
 		}
 		workerCtx, stopWorker := context.WithCancel(ctx)
 		defer stopWorker()
 		if nativeWriter != nil {
 			go func() {
+				schema := &grantpostgres.Gate{Name: "checking for unfinished password writes", Check: svc.Ready}
 				for {
-					if err := svc.FinishStalePersonPasswords(change.WithSource(workerCtx, "system")); err != nil {
-						log.Printf("checking for password writes that never reported back failed: %v", err)
+					if schema.Open(workerCtx) {
+						if err := svc.FinishStalePersonPasswords(change.WithSource(workerCtx, "system")); err != nil {
+							log.Printf("checking for password writes that never reported back failed: %v", err)
+						}
 					}
 					select {
 					case <-workerCtx.Done():
@@ -172,10 +193,22 @@ func run() error {
 		if nativeWriter != nil {
 			// Apply the person password rules to LDAP before serving, within
 			// ten seconds of a change or failure, and every five minutes to
-			// repair drift.
+			// repair drift. A failure is retried every ten seconds, so the
+			// log says when the reason changes and when it ends, not each try.
+			policySchema := &grantpostgres.Gate{Name: "applying password rules to LDAP", Check: svc.Ready}
+			lastFailure := ""
 			projectPolicy := func() {
-				if err := svc.ReconcilePersonPasswordPolicy(workerCtx, nativeWriter); err != nil {
-					log.Printf("person password policy projection unavailable")
+				if !policySchema.Open(workerCtx) {
+					return
+				}
+				err := svc.ReconcilePersonPasswordPolicy(workerCtx, nativeWriter)
+				switch {
+				case err != nil && err.Error() != lastFailure:
+					lastFailure = err.Error()
+					log.Printf("person password rules not applied to LDAP, retrying every 10s: %v", err)
+				case err == nil && lastFailure != "":
+					lastFailure = ""
+					log.Printf("person password rules applied to LDAP")
 				}
 			}
 			projectPolicy()
@@ -202,7 +235,11 @@ func run() error {
 			ldapreconcile.NewRunner(svc, ldapConfig).Run(workerCtx)
 		}()
 		log.Printf("LDAP sync: interval=%s endpoint=%s groups_base=%s", ldapConfig.Interval, ldapConfig.URL, ldapConfig.GroupsBaseDN)
-		server := &http.Server{Addr: site.Address, Handler: root, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
+		// A request body must arrive within ReadTimeout, so a slow sender
+		// can't hold a connection open; WriteTimeout leaves room for pages
+		// that read the directory.
+		server := &http.Server{Addr: site.Address, Handler: root, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
+			WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10}
 		if err := site.Configure(server); err != nil {
 			return err
 		}
@@ -220,11 +257,59 @@ func run() error {
 		} else if err := disableSelfService(ctx, databaseURL); err != nil {
 			return err
 		}
+		// End access whose last day has passed, queue the reminders that are
+		// due, and delete old sign-in events, sessions and sign-in locks: at
+		// start, and every five minutes after, so access ends soon after
+		// midnight UTC. Reminders need selfservice's mail, configured above.
+		housekeep := func() {
+			system := change.WithSource(workerCtx, "system")
+			if n, err := svc.EndExpiredAccess(system); err != nil {
+				log.Printf("ending expired access failed: %v", err)
+			} else if n > 0 {
+				log.Printf("ended %d expired memberships and role assignments", n)
+			}
+			if n, err := svc.QueueAccessReminders(system); err != nil {
+				log.Printf("queueing access reminders failed: %v", err)
+			} else if n > 0 {
+				log.Printf("queued %d access reminder emails", n)
+			}
+			if n, err := svc.PruneSignInHistory(system, cfg.SignInHistoryDays); err != nil {
+				log.Printf("deleting old sign-in events failed: %v", err)
+			} else if n > 0 {
+				log.Printf("deleted %d sign-in events older than %d days", n, cfg.SignInHistoryDays)
+			}
+			if n, err := svc.PruneExpired(system); err != nil {
+				log.Printf("deleting ended sessions and sign-in locks failed: %v", err)
+			} else if n > 0 {
+				log.Printf("deleted %d sessions and sign-in locks that ended a day ago", n)
+			}
+		}
+		go func() {
+			schema := &grantpostgres.Gate{Name: "ending expired access and deleting old rows", Check: svc.Ready}
+			for {
+				if schema.Open(workerCtx) {
+					housekeep()
+				}
+				select {
+				case <-workerCtx.Done():
+					return
+				case <-time.After(5 * time.Minute):
+				}
+			}
+		}()
 		ldapExplorer := func(explorerContext context.Context) (ldapreconcile.ExplorerSnapshot, error) {
 			return ldapreconcile.ReadExplorer(explorerContext, ldapConfig)
 		}
-		uiHandler, err := httpui.New(svc, httpui.Config{SecureCookies: cfg.Management.SecureCookies, LDAPExplorer: ldapExplorer,
-			SignInMethod: signInConfig.Method, ProviderName: signInConfig.OIDC.ProviderName})
+		accountURL := ""
+		if cfg.SelfService != nil {
+			accountURL = cfg.SelfService.Site.Origin
+		}
+		ldapAccount := func(accountContext context.Context, kind, username string) (ldapreconcile.AccountEntry, error) {
+			return ldapreconcile.ReadAccount(accountContext, ldapConfig, kind, username)
+		}
+		uiHandler, err := httpui.New(svc, httpui.Config{SecureCookies: cfg.Management.SecureCookies, LDAPExplorer: ldapExplorer, LDAPAccount: ldapAccount,
+			SignInMethod: signInConfig.Method, ProviderName: signInConfig.OIDC.ProviderName, AccountURL: accountURL,
+			PeopleBaseDN: cfg.LDAP.UsersBaseDN, ServiceAccountsBaseDN: cfg.LDAP.ServiceAccountsBaseDN, TrustedProxies: cfg.Management.TrustedProxies})
 		if err != nil {
 			return err
 		}
@@ -271,7 +356,13 @@ func run() error {
 
 const ldapUsage = `usage: grant ldap plan    show what the next LDAP sync would change`
 
-const credentialsUsage = `usage: grant credentials unlink-oidc <username>`
+const usersUsage = `usage: grant users pseudonymise <username>
+                                   replace a retired person's names, in Grant and its history, with a pseudonym`
+
+const credentialsUsage = `usage: grant credentials unlink-oidc <username>
+                                   remove the person's single sign-on link
+       grant credentials allow-oidc-link <username>
+                                   let single sign-on link to a person who administers something, within the hour`
 
 const adminUsage = `usage: grant admin create-token [--name NAME] [--comment TEXT]
                                    make administrator's 24-hour API token; refused while one is valid
@@ -340,7 +431,7 @@ func ldapCommand(ctx context.Context, databaseURL string, cfg *config.Config, ar
 		return err
 	}
 	defer svc.Close()
-	if err := configurePOSIXIDRange(svc, cfg); err != nil {
+	if err := configurePOSIX(svc, cfg); err != nil {
 		return err
 	}
 	result, err := ldapreconcile.PlanOnce(ctx, svc, cfg.LDAP)
@@ -349,7 +440,7 @@ func ldapCommand(ctx context.Context, databaseURL string, cfg *config.Config, ar
 	}
 	if result.Waiting {
 		fmt.Printf("Grant has not started syncing: it found %d user and %d group entries it didn't create.\n"+
-			"Sync writes nothing until a root owner agrees, under System → LDAP sync status, to delete them:\n",
+			"Sync writes nothing until a root owner agrees, under System → Directory sync, to delete them:\n",
 			result.ObservedUsers, result.ObservedGroups)
 	} else {
 		fmt.Printf("LDAP sync plan: %d changes, %d problems\n", len(result.Planned), len(result.Errors))
@@ -391,7 +482,41 @@ func unlinkOIDC(ctx context.Context, databaseURL, username string) error {
 	return nil
 }
 
-func configurePOSIXIDRange(svc *application.Service, cfg *config.Config) error {
+func pseudonymise(ctx context.Context, databaseURL, username string) error {
+	if err := grantpostgres.CheckSchema(ctx, databaseURL); err != nil {
+		return err
+	}
+	svc, err := application.New(ctx, databaseURL, change.PostgresRecorder{})
+	if err != nil {
+		return err
+	}
+	defer svc.Close()
+	pseudonym, err := svc.PseudonymiseRetiredPerson(ctx, username)
+	if err != nil {
+		return err
+	}
+	log.Printf("%s is now %s, in Grant and its history; the username %s is free", username, pseudonym, username)
+	return nil
+}
+
+func allowOIDCLink(ctx context.Context, databaseURL, username string) error {
+	if err := grantpostgres.CheckSchema(ctx, databaseURL); err != nil {
+		return err
+	}
+	svc, err := application.New(ctx, databaseURL, change.PostgresRecorder{})
+	if err != nil {
+		return err
+	}
+	defer svc.Close()
+	until, err := svc.AllowOIDCLink(ctx, username)
+	if err != nil {
+		return err
+	}
+	log.Printf("%s's next single sign-on links to them if it comes before %s", username, until.UTC().Format(time.RFC3339))
+	return nil
+}
+
+func configurePOSIX(svc *application.Service, cfg *config.Config) error {
 	posixRange := application.POSIXIDRange{Minimum: application.DefaultPOSIXIDMinimum, Maximum: application.DefaultPOSIXIDMaximum}
 	if cfg.POSIXIDMin != 0 {
 		posixRange.Minimum = cfg.POSIXIDMin
@@ -402,6 +527,19 @@ func configurePOSIXIDRange(svc *application.Service, cfg *config.Config) error {
 	if err := svc.SetPOSIXIDRange(posixRange); err != nil {
 		return fmt.Errorf("posix_ids: %w", err)
 	}
+	defaults := application.DefaultPOSIXDefaults()
+	for _, v := range []struct {
+		to    *string
+		value string
+	}{{&defaults.HomeBase, cfg.HomeBase}, {&defaults.Shell, cfg.Shell}, {&defaults.ServiceShell, cfg.ServiceShell}} {
+		if v.value != "" {
+			*v.to = v.value
+		}
+	}
+	if err := svc.SetPOSIXDefaults(defaults); err != nil {
+		return fmt.Errorf("posix_defaults.%w", err)
+	}
+	svc.SetReservedUsernames(cfg.ReservedUsernames)
 	return nil
 }
 

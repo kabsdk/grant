@@ -13,7 +13,7 @@ import (
 
 // Administrators help people into their account from the person's page:
 // Reset password emails a link to set a new password, which also verifies the
-// address; Send verification email asks them to sign in and confirm the
+// address; Send confirmation email asks them to sign in and confirm the
 // address, keeping their password.
 
 // PersonVerification asks a person to confirm their current address.
@@ -96,8 +96,8 @@ type PasswordResetLink struct {
 // in person or over a channel they trust. It is how people whose
 // self-service password reset is off get back in, so it works whatever
 // their groups, and without an email address. It needs what an emailed reset
-// needs: manage_users, and root ownership for people who administer
-// something. The break-glass administrator has both, so a root owner who
+// needs, manage_users and root ownership for people who administer
+// something, and root ownership for people whose reset is off too. The break-glass administrator has both, so a root owner who
 // forgot their password can be let back in by signing in as it.
 func (s *Service) MakePasswordResetLink(ctx context.Context, username string) (PasswordResetLink, error) {
 	if s.resetLinks == nil {
@@ -115,6 +115,12 @@ func (s *Service) MakePasswordResetLink(ctx context.Context, username string) (P
 			return err
 		}
 		if err := authorizeAccountOf(ctx, tx, userID); err != nil {
+			return err
+		}
+		if err := authorizeRecoveryOf(ctx, tx, userID); err != nil {
+			return err
+		}
+		if err := requireConfirmed(ctx, tx); err != nil {
 			return err
 		}
 		switch {

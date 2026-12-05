@@ -35,6 +35,26 @@ func (d *LDAPDirectory) Close() {
 // ListUsers returns every entry below the people and service-account bases
 // that the user filter matches, whoever made it. An entry without exactly one
 // username has none here, and so can never be taken for one of Grant's.
+// EntryID is an entry's entryUUID, or 389 DS's nsUniqueId, which stay with
+// the entry until it is deleted; "missing" when there is no entry.
+func (d *LDAPDirectory) EntryID(ctx context.Context, dn string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	result, err := d.conn.Search(ldap.NewSearchRequest(dn, ldap.ScopeBaseObject, ldap.NeverDerefAliases, 1,
+		int(d.config.OperationTimeout.Seconds()), false, "(objectClass=*)", []string{"entryUUID", "nsUniqueId"}, nil))
+	if ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject) {
+		return "missing", nil
+	}
+	if err != nil || len(result.Entries) != 1 {
+		return "", fmt.Errorf("read %s: %v", dn, err)
+	}
+	if id := result.Entries[0].GetAttributeValue("entryUUID"); id != "" {
+		return id, nil
+	}
+	return result.Entries[0].GetAttributeValue("nsUniqueId"), nil
+}
+
 func (d *LDAPDirectory) ListUsers(ctx context.Context) ([]ObservedUser, error) {
 	bases := []string{d.config.UsersBaseDN}
 	if !d.config.sharedUserBase() {
@@ -85,6 +105,27 @@ func (d *LDAPDirectory) ReadUser(ctx context.Context, dn string) (ObservedUser, 
 		return ObservedUser{}, false, nil
 	}
 	return d.observeUser(result.Entries[0], managed), true, nil
+}
+
+// ReadDescription returns the description values of the entry at dn, and
+// false when there is no entry.
+func (d *LDAPDirectory) ReadDescription(ctx context.Context, dn string) ([]string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	request := ldap.NewSearchRequest(dn, ldap.ScopeBaseObject, ldap.NeverDerefAliases, 1, int(d.config.OperationTimeout.Seconds()),
+		false, "(objectClass=*)", []string{"description"}, nil)
+	result, err := d.conn.Search(request)
+	if ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read %s: %w", dn, err)
+	}
+	if len(result.Entries) != 1 {
+		return nil, false, nil
+	}
+	return result.Entries[0].GetAttributeValues("description"), true, nil
 }
 
 // managedAttributes are the attributes Grant compares on user entries,

@@ -4,6 +4,7 @@ package profile
 
 import (
 	"errors"
+	"net/mail"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -77,4 +78,35 @@ func text(value string, required bool, max int) error {
 func visible(r rune) bool {
 	return unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S, unicode.Zs) &&
 		!unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r)
+}
+
+// Email says whether value is a mailbox Grant can store, mail and write to
+// LDAP: a plain address of printable ASCII, at most 254 characters. LDAP's
+// mail attribute is IA5, so an internationalized address would leave the
+// person without an entry.
+func Email(value string) bool {
+	if len(value) < 3 || len(value) > 254 || !strings.Contains(value, "@") {
+		return false
+	}
+	for _, r := range value {
+		if r <= ' ' || r > '~' || strings.ContainsRune(`<>"`, r) {
+			return false
+		}
+	}
+	a, err := mail.ParseAddress(value)
+	return err == nil && a.Address == value && a.Name == ""
+}
+
+// Path says whether value is an absolute path LDAP's IA5 homeDirectory and
+// loginShell can hold: printable ASCII, at most 255 characters.
+func Path(value string) bool {
+	if !strings.HasPrefix(value, "/") || len(value) > 255 {
+		return false
+	}
+	for _, r := range value {
+		if r < ' ' || r > '~' {
+			return false
+		}
+	}
+	return true
 }

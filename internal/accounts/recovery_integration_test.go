@@ -404,6 +404,8 @@ func TestRecoveryClaimsOnceWithoutCurrentPassword(t *testing.T) {
 				return outcome, nil
 			}}
 			out, err := f.service.CompleteRecovery(context.Background(), reset.Token, resetCompletion(t, f, reset))
+			var refused *Error
+			errors.As(err, &refused)
 			if outcome == accountstate.Rejected {
 				code(t, err, "password_policy_rejected")
 			} else if outcome == accountstate.NotSent {
@@ -418,6 +420,23 @@ func TestRecoveryClaimsOnceWithoutCurrentPassword(t *testing.T) {
 			code(t, err, "authentication_required")
 			_, err = f.service.CompleteRecovery(context.Background(), reset.Token, resetCompletion(t, f, reset))
 			code(t, err, "authentication_required")
+			// A password the directory refused leaves the link going on, in a
+			// new session: the person chooses another.
+			if resumed := refused != nil && refused.Resumed != nil; resumed != (outcome == accountstate.Rejected) {
+				t.Fatalf("link resumed: %v", resumed)
+			}
+			if outcome == accountstate.Rejected {
+				if _, err = f.service.Context(context.Background(), refused.Resumed.Token, []p.Family{p.ResetFamily}); err != nil || refused.Resumed.Family != "reset" {
+					t.Fatal("resumed reset unusable:", err)
+				}
+				outcome = accountstate.Succeeded
+				if out, err = f.service.CompleteRecovery(context.Background(), refused.Resumed.Token, resetCompletion(t, f, refused.Resumed)); err != nil || out.State != "succeeded" {
+					t.Fatal("another password after a refused one:", err)
+				}
+				if _, err = f.service.Context(context.Background(), refused.Resumed.Token, []p.Family{p.ResetFamily}); err == nil {
+					t.Fatal("the link outlived the password it set")
+				}
+			}
 			var retained bool
 			var notices int
 			if err = f.pool.QueryRow(context.Background(), `SELECT (SELECT revoked_at IS NULL FROM api_tokens WHERE name='retained'),(SELECT count(*) FROM account_mail_outbox WHERE purpose='recovery_completed')`).Scan(&retained, &notices); err != nil || !retained || notices != boolInt(outcome == accountstate.Succeeded) {

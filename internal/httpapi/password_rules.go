@@ -18,7 +18,9 @@ type passwordRulesJSON struct {
 	MaximumLength     int    `json:"maximum_length"`
 	MaximumAgeSeconds int    `json:"maximum_age_seconds"`
 	HistoryCount      int    `json:"history_count"`
-	// RequireSpecial asks for a character other than a letter or digit.
+	// RequireMix asks for an uppercase and a lowercase letter and a digit;
+	// RequireSpecial for a character other than those.
+	RequireMix     bool   `json:"require_character_mix"`
 	RequireSpecial bool   `json:"require_special_character"`
 	LDAPStatus     string `json:"ldap_status"`
 }
@@ -28,7 +30,7 @@ func passwordRulesOut(v application.PersonPasswordPolicy) passwordRulesJSON {
 	if status == "applied" && !v.Projected() {
 		status = "pending"
 	}
-	return passwordRulesJSON{"password_rules", v.Revision, v.MinimumLength, v.MaximumLength, v.MaximumAgeSeconds, v.HistoryCount, v.RequireSpecial, status}
+	return passwordRulesJSON{"password_rules", v.Revision, v.MinimumLength, v.MaximumLength, v.MaximumAgeSeconds, v.HistoryCount, v.RequireMix, v.RequireSpecial, status}
 }
 
 // passwordRulesETag names the revision and the LDAP status, because GET
@@ -57,11 +59,12 @@ type passwordRulesPatch struct {
 	MinimumLength     optional[int]  `json:"minimum_length"`
 	MaximumAgeSeconds optional[int]  `json:"maximum_age_seconds"`
 	HistoryCount      optional[int]  `json:"history_count"`
+	RequireMix        optional[bool] `json:"require_character_mix"`
 	RequireSpecial    optional[bool] `json:"require_special_character"`
 }
 
 func (body passwordRulesPatch) nullable() map[string]nullable {
-	return map[string]nullable{"minimum_length": body.MinimumLength, "maximum_age_seconds": body.MaximumAgeSeconds, "history_count": body.HistoryCount, "require_special_character": body.RequireSpecial}
+	return map[string]nullable{"minimum_length": body.MinimumLength, "maximum_age_seconds": body.MaximumAgeSeconds, "history_count": body.HistoryCount, "require_character_mix": body.RequireMix, "require_special_character": body.RequireSpecial}
 }
 
 func (a *API) getPasswordRules(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +100,7 @@ func (a *API) patchPasswordRules(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, r, err)
 		return
 	}
-	minimum, age, history, special := current.MinimumLength, current.MaximumAgeSeconds, current.HistoryCount, current.RequireSpecial
+	minimum, age, history, mix, special := current.MinimumLength, current.MaximumAgeSeconds, current.HistoryCount, current.RequireMix, current.RequireSpecial
 	if body.MinimumLength.Present {
 		minimum = body.MinimumLength.Value
 	}
@@ -107,10 +110,13 @@ func (a *API) patchPasswordRules(w http.ResponseWriter, r *http.Request) {
 	if body.HistoryCount.Present {
 		history = body.HistoryCount.Value
 	}
+	if body.RequireMix.Present {
+		mix = body.RequireMix.Value
+	}
 	if body.RequireSpecial.Present {
 		special = body.RequireSpecial.Value
 	}
-	v, err := a.app.SetPersonPasswordPolicy(r.Context(), revision, minimum, age, history, special)
+	v, err := a.app.SetPersonPasswordPolicy(r.Context(), revision, minimum, age, history, mix, special)
 	if err != nil {
 		a.writeError(w, r, err)
 		return

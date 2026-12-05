@@ -161,6 +161,9 @@ func (a *API) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code, title = http.StatusConflict, "request-required", "Access request required"
 	case application.KindUnavailable:
 		status, code, title = http.StatusServiceUnavailable, "unavailable", "Unavailable"
+	case application.KindRateLimited:
+		w.Header().Set("Retry-After", "3600")
+		status, code, title = http.StatusTooManyRequests, "rate-limited", "Too many requests"
 	}
 	writeProblem(w, r, status, code, title, appErr.Message, fields)
 }

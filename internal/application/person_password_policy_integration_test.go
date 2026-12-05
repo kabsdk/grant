@@ -3,6 +3,7 @@ package application_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -26,24 +27,24 @@ func TestPersonPolicyEditsProjectionFailureAndStaleObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.app.SetPersonPasswordPolicy(as(f.user("rules_person")), p.Revision, 15, 0, 3, true); !application.IsKind(err, application.KindForbidden) {
+	if _, err = f.app.SetPersonPasswordPolicy(as(f.user("rules_person")), p.Revision, 15, 0, 3, true, true); !application.IsKind(err, application.KindForbidden) {
 		t.Fatal("a person who is not a root owner changed the rules")
 	}
 	if !p.RequireSpecial {
 		t.Fatal("a special character is no longer required by default")
 	}
-	changed, err := f.app.SetPersonPasswordPolicy(root, p.Revision, 16, 3600, 4, false)
+	changed, err := f.app.SetPersonPasswordPolicy(root, p.Revision, 16, 3600, 4, true, false)
 	if err != nil || changed.Revision != p.Revision+1 || changed.ProjectionStatus != "pending" || changed.MinimumLength != 16 || changed.RequireSpecial {
 		t.Fatal("policy edit retained projection trust", changed, err)
 	}
-	if same, err := f.app.SetPersonPasswordPolicy(root, changed.Revision, 16, 3600, 4, false); err != nil || same.Revision != changed.Revision {
+	if same, err := f.app.SetPersonPasswordPolicy(root, changed.Revision, 16, 3600, 4, true, false); err != nil || same.Revision != changed.Revision {
 		t.Fatal("saving unchanged rules made a new revision", same, err)
 	}
-	if _, err = f.app.SetPersonPasswordPolicy(root, p.Revision, 15, 0, 3, true); !application.IsKind(err, application.KindPrecondition) {
+	if _, err = f.app.SetPersonPasswordPolicy(root, p.Revision, 15, 0, 3, true, true); !application.IsKind(err, application.KindPrecondition) {
 		t.Fatal("stale edit accepted")
 	}
 	for _, values := range [][3]int{{0, 0, 3}, {15, 2, 3}, {15, 0, 25}} {
-		if _, err = f.app.SetPersonPasswordPolicy(root, changed.Revision, values[0], values[1], values[2], true); !application.IsKind(err, application.KindValidation) {
+		if _, err = f.app.SetPersonPasswordPolicy(root, changed.Revision, values[0], values[1], values[2], true, true); !application.IsKind(err, application.KindValidation) {
 			t.Fatal("invalid policy accepted")
 		}
 	}
@@ -114,5 +115,34 @@ func TestMinuteReaperFinishesCrashedPasswordWrites(t *testing.T) {
 	err = f.pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE event_type='person_password.unconfirmed'`).Scan(&count)
 	if err != nil || count != 1 {
 		t.Fatalf("history count=%d error=%v", count, err)
+	}
+}
+
+// The rules are applied again and again; history keeps only a new outcome.
+func TestPersonPolicyHistoryKeepsOnlyNewOutcomes(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	ok := personPolicyProjectorFunc(func(context.Context, personpassword.Policy) error { return nil })
+	refused := errors.New("fixture policy failure")
+	failing := personPolicyProjectorFunc(func(context.Context, personpassword.Policy) error { return refused })
+	if _, err := f.pool.Exec(ctx, `UPDATE person_password_policy SET projection_status='pending'`); err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.recorder.Snapshot())
+	for _, step := range []struct {
+		projector personPolicyProjectorFunc
+		want      error
+	}{{ok, nil}, {ok, nil}, {failing, refused}, {failing, refused}, {ok, nil}, {ok, nil}} {
+		if err := f.app.ReconcilePersonPasswordPolicy(ctx, step.projector); !errors.Is(err, step.want) {
+			t.Fatalf("reconcile: %v", err)
+		}
+	}
+	var events []string
+	for _, event := range f.recorder.Snapshot()[before:] {
+		events = append(events, event.Kind())
+	}
+	want := []string{"person_password_policy.applied", "person_password_policy.failed", "person_password_policy.applied"}
+	if !slices.Equal(events, want) {
+		t.Fatalf("history: %v, want %v", events, want)
 	}
 }

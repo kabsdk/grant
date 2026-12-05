@@ -185,3 +185,36 @@ func TestOnlyRootOwnersChooseNumbers(t *testing.T) {
 		t.Fatalf("Grant's own commands keep choosing numbers: %+v %v", old, err)
 	}
 }
+
+// A delegation's role comes from the delegation's domain, like its targets,
+// and stays there while it carries the delegation. r_iam_user carries none:
+// that would give the rights to everyone.
+func TestDelegatedRolesComeFromTheDomain(t *testing.T) {
+	f := setup(t)
+	admin := as(bootstrapApprover(t, f))
+	for _, name := range []string{"chat", "finance"} {
+		_, err := f.app.CreateDomain(admin, application.CreateDomain{Name: name, DisplayName: name})
+		mustAllow(t, "create "+name, err)
+	}
+	for role, domain := range map[string]string{"r_chat_helpers": "chat", "r_finance_clerks": "finance"} {
+		_, err := f.app.CreateRole(admin, application.CreateRole{Name: role, Domain: domain, DisplayName: role})
+		mustAllow(t, "create "+role, err)
+	}
+	delegate := func(domain, role string) error {
+		_, err := f.app.CreateDelegation(admin, application.CreateDelegation{Domain: domain, Role: role, Actions: []string{application.ActionManageMembers}})
+		return err
+	}
+	mustKind(t, "a role from another domain", delegate("chat", "r_finance_clerks"), application.KindValidation)
+	mustKind(t, "a root role for a domain", delegate("chat", "r_iam_user"), application.KindValidation)
+	mustKind(t, "everyone's role", delegate("", "r_iam_user"), application.KindValidation)
+	mustAllow(t, "a role from the domain", delegate("chat", "r_chat_helpers"))
+	mustAllow(t, "a root delegation to a role below it", delegate("", "r_finance_clerks"))
+
+	move := func(role, domain string) error {
+		id := roleID(t, f, role)
+		_, err := f.app.PatchRole(admin, application.RolePatch{ID: id, Domain: &domain, ExpectedRevision: revisionOf(t, f, "roles", id)})
+		return err
+	}
+	mustKind(t, "move a delegated role out of its domain", move("r_chat_helpers", "finance"), application.KindConflict)
+	mustAllow(t, "move a role within its delegation's domain", move("r_finance_clerks", "chat"))
+}

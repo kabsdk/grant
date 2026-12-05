@@ -33,6 +33,10 @@ var denylist = func() map[string]bool {
 	return out
 }()
 
+// Common reports whether value is on the list of common passwords that
+// people's passwords are checked against, ignoring case.
+func Common(value string) bool { return denylist[strings.ToLower(value)] }
+
 var ErrCurrent = errors.New("current directory password refused")
 var ErrDrift = errors.New("effective person password policy differs")
 
@@ -43,17 +47,18 @@ type Policy struct {
 	Revision                                                                    int64
 	MinimumLength, MaximumLength, MaximumBytes, MaximumAgeSeconds, HistoryCount int
 	DenylistRevision, ProjectionStatus                                          string
-	// RequireSpecial asks for a character other than a letter or digit.
-	RequireSpecial  bool
-	AppliedRevision *int64
+	// RequireMix asks for an uppercase and a lowercase letter and a digit;
+	// RequireSpecial for a character other than those.
+	RequireMix, RequireSpecial bool
+	AppliedRevision            *int64
 }
 
 func Read(ctx context.Context, db accountstate.DB) (Policy, error) {
 	var p Policy
 	err := db.QueryRow(ctx, `SELECT revision,minimum_length,maximum_length,maximum_bytes,maximum_age_seconds,
-		history_count,denylist_revision,projection_status,applied_revision,require_special FROM person_password_policy`).Scan(
+		history_count,denylist_revision,projection_status,applied_revision,require_mix,require_special FROM person_password_policy`).Scan(
 		&p.Revision, &p.MinimumLength, &p.MaximumLength, &p.MaximumBytes, &p.MaximumAgeSeconds, &p.HistoryCount,
-		&p.DenylistRevision, &p.ProjectionStatus, &p.AppliedRevision, &p.RequireSpecial)
+		&p.DenylistRevision, &p.ProjectionStatus, &p.AppliedRevision, &p.RequireMix, &p.RequireSpecial)
 	return p, err
 }
 
@@ -87,7 +92,7 @@ func Validate(value, confirmation string, p Policy) error {
 		digit = digit || d
 		special = special || r >= '!' && r <= '~' && !u && !l && !d
 	}
-	if !upper || !lower || !digit || p.RequireSpecial && !special {
+	if p.RequireMix && (!upper || !lower || !digit) || p.RequireSpecial && !special {
 		return ErrInput
 	}
 	return nil

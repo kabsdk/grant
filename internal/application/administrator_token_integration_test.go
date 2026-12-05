@@ -281,7 +281,7 @@ func TestAdministratorTokenInTheUI(t *testing.T) {
 	if err := f.app.ConfigureAdministratorPassword(ctx, "correctly-long-local-admin-secret", application.DefaultBuiltinPasswordPolicy()); err != nil {
 		t.Fatal(err)
 	}
-	session, err := f.app.LoginBuiltin(ctx, application.BreakGlassUsername, "correctly-long-local-admin-secret")
+	session, err := f.app.SignInBreakGlass(ctx, application.PasswordAttempt{Username: application.BreakGlassUsername, Password: "correctly-long-local-admin-secret"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestAdministratorTokenInTheUI(t *testing.T) {
 	}
 	cookie := &http.Cookie{Name: "grant_session", Value: session.Token, Path: "/"}
 	page := uiCall(t, ui, http.MethodGet, "/users/"+adminID, nil, cookie).Body.String()
-	if !strings.Contains(page, "No API tokens") || !strings.Contains(page, "/tokens/new\">Create token</a>") || strings.Contains(page, ">Revoke</button>") {
+	if !strings.Contains(page, "No API tokens") || !strings.Contains(page, "/tokens/new\">") || !strings.Contains(page, "Create token</a>") || strings.Contains(page, ">Revoke</button>") {
 		t.Fatalf("page without a token: %s", page)
 	}
 	form := uiCall(t, ui, http.MethodGet, "/users/"+adminID+"/tokens/new", nil, cookie)
@@ -305,7 +305,7 @@ func TestAdministratorTokenInTheUI(t *testing.T) {
 		t.Fatalf("create in the UI: %d %s", created.Code, body)
 	}
 	page = uiCall(t, ui, http.MethodGet, "/users/"+adminID, nil, cookie).Body.String()
-	if !strings.Contains(page, `disabled title="Revoke the current token first">Create token`) || !strings.Contains(page, ">Revoke</button>") {
+	if !strings.Contains(page, `disabled title="Revoke the current token first">`) || !strings.Contains(page, ">Revoke</button>") {
 		t.Fatalf("page with a token: %s", page)
 	}
 	if again := uiCall(t, ui, http.MethodPost, "/users/"+adminID+"/tokens/new", values, cookie); again.Code != http.StatusConflict ||
@@ -330,7 +330,7 @@ func TestAdministratorTokenInTheUI(t *testing.T) {
 	if _, err := f.app.AddDomainOwner(cli, "", "alice"); err != nil {
 		t.Fatal(err)
 	}
-	aliceSession, err := f.app.LoginLDAP(ctx, "alice", "alice-ldap-password")
+	aliceSession, err := f.app.SignIn(ctx, application.PasswordAttempt{Username: "alice", Password: "alice-ldap-password"})
 	if err != nil {
 		t.Fatal(err)
 	}

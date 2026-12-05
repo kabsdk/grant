@@ -18,23 +18,28 @@ var recoveryPages = template.Must(template.New("").ParseFS(web.Assets, "template
 // whether the link still works so a used or expired one is explained at once.
 // Another link opened in the same tab changes only the fragment, so reload.
 const recoveryScript = `"use strict"; (() => { window.addEventListener("hashchange", () => window.location.reload()); const fragment=window.location.hash; window.history.replaceState(null,"","/reset-password"); const match=/^#token=([A-Za-z0-9_-]{43})$/.exec(fragment); const field=document.getElementById("reset-token"); if (!field || !match) { return; } field.value=match[1];
-fetch("/reset-password/status", {method: "POST", body: new URLSearchParams(new FormData(field.form))}).then((r) => r.ok ? r.text() : "").then((message) => { if (!message) { return; } const status=document.getElementById("link-status"); status.textContent=message; status.hidden=false; document.getElementById("link-continue").hidden=true; }).catch(() => {}); })();`
+fetch("/reset-password/status", {method: "POST", body: new URLSearchParams(new FormData(field.form))}).then((r) => r.ok ? r.text().then((message) => [message, r.headers.get("Link-State")]) : ["", ""]).then(([message, state]) => { if (!message) { return; } const status=document.getElementById("link-status"); status.textContent=message; status.hidden=false; document.getElementById("link-continue").hidden=true; const used=document.getElementById("link-used"); if (used && state === "used") { used.hidden=false; } }).catch(() => {}); })();`
 
 type recoveryPageData struct {
 	Request, Proof, Limited, Result, Retry, Done bool
 	// SignInOnly pages offer nothing but the way back to sign in: asking
 	// again from them would send nothing.
-	SignInOnly         bool
-	Message, SignInURL string
-	Policy             p.PasswordPolicy
+	SignInOnly bool
+	// Hint follows the message: what to do if it doesn't work out.
+	Message, Hint, SignInURL string
+	Policy                   p.PasswordPolicy
 }
+
+// refusedPassword is what a person is told when the directory refused the
+// password they chose, such as one they used before.
+const refusedPassword = "Not changed: it may be one you used before. Choose another."
 
 func (h *Handler) renderRecovery(w http.ResponseWriter, status int, title string, csrf p.Secret, data recoveryPageData) {
 	data.SignInURL = "/login"
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	w.WriteHeader(status)
-	recoveryPages.ExecuteTemplate(w, "account-recovery", accountPageFrame{Title: title, SelfService: true, CSRF: csrf, Data: data})
+	recoveryPages.ExecuteTemplate(w, "account-recovery", accountPageFrame{Title: title, Organization: organizationOf(w), SelfService: true, CSRF: csrf, Data: data, Theme: themeOf(w)})
 }
 
 func (h *Handler) recoveryPreauth(w http.ResponseWriter, r *http.Request, b Commands) (*p.Context, error) {
@@ -59,9 +64,9 @@ func (h *Handler) recoveryPreauth(w http.ResponseWriter, r *http.Request, b Comm
 func recoveryFailure(err error) (int, string) {
 	switch category(err) {
 	case "proof_invalid_or_expired":
-		return 400, "This reset link is invalid or expired. Request new instructions, or continue the reset already open in this browser."
+		return 400, "This reset link doesn't work any more. Ask for a new link, or finish the reset already open in this browser."
 	case "authentication_required":
-		return 401, "Your reset permission expired. Request new instructions."
+		return 401, "This reset has timed out. Ask for a new link."
 	case "state_changed":
 		return 409, "Your account or password requirements changed. Reload the reset form and try again."
 	case "invalid_request":
@@ -146,7 +151,7 @@ func (h *Handler) recovery(w http.ResponseWriter, r *http.Request, b Commands) {
 		if field == "username" {
 			request := p.RecoveryRequest{Username: typedUsername(values.Get(field)), BrowserContext: browser}
 			if !validDTO(request) {
-				h.renderRecovery(w, 400, "Forgot password", "", recoveryPageData{Message: "Enter a valid Grant username.", Result: true})
+				h.renderRecovery(w, 400, "Forgot password", "", recoveryPageData{Message: "Enter a valid username.", Result: true})
 				return
 			}
 			out, err := b.RequestRecovery(r.Context(), pre, request)
@@ -154,7 +159,7 @@ func (h *Handler) recovery(w http.ResponseWriter, r *http.Request, b Commands) {
 				// The address's own limit (accounts.RequestRecovery), whatever
 				// username it typed. The window is 15 minutes at most.
 				w.Header().Set("Retry-After", "900")
-				h.renderRecovery(w, 429, "Too many requests", "", recoveryPageData{Message: "Your network asked for too many reset links. Try again in 15 minutes.", SignInOnly: true})
+				h.renderRecovery(w, 429, "Too many requests", "", recoveryPageData{Message: "Your network asked for too many reset links. " + tryAgain(err), SignInOnly: true})
 				return
 			}
 			if err != nil {
@@ -162,7 +167,7 @@ func (h *Handler) recovery(w http.ResponseWriter, r *http.Request, b Commands) {
 				h.renderRecovery(w, code, "Forgot password", "", recoveryPageData{Message: msg, Result: true})
 				return
 			}
-			h.renderRecovery(w, 202, "Check your email", "", recoveryPageData{Message: out.Message, SignInOnly: true})
+			h.renderRecovery(w, 202, "Check your email", "", recoveryPageData{Message: out.Message, Hint: "Nothing within a few minutes? Ask your administrator for a reset link.", SignInOnly: true})
 			return
 		}
 		request := p.LimitedProof{Token: p.Secret(values.Get(field)), BrowserContext: browser}
@@ -193,7 +198,7 @@ func (h *Handler) recovery(w http.ResponseWriter, r *http.Request, b Commands) {
 		h.clearCookie(w, p.ResetFamily)
 		h.clearCookie(w, p.EnrollmentFamily)
 		if err = h.setCredential(w, family, issued, expires); err != nil {
-			h.renderRecovery(w, 503, "Reset password", "", recoveryPageData{Message: "Reset permission could not be saved. Request new instructions.", Result: true})
+			h.renderRecovery(w, 503, "Reset password", "", recoveryPageData{Message: "The reset could not start. Ask for a new link.", Result: true})
 			return
 		}
 		Redirect(w, r, "/reset-password")
@@ -201,7 +206,7 @@ func (h *Handler) recovery(w http.ResponseWriter, r *http.Request, b Commands) {
 	}
 	token, err := h.readCookie(r, p.ResetFamily)
 	if err != nil {
-		h.renderRecovery(w, 401, "Reset password", "", recoveryPageData{Message: "Your reset permission expired. Request new instructions.", Result: true})
+		h.renderRecovery(w, 401, "Reset password", "", recoveryPageData{Message: "This reset has timed out. Ask for a new link.", Result: true})
 		return
 	}
 	values, err := form(w, r, "csrf_token", "new_password", "confirmation", "expected_policy_revision")
@@ -227,6 +232,17 @@ func (h *Handler) recovery(w http.ResponseWriter, r *http.Request, b Commands) {
 	if err != nil {
 		var safe *accounts.Error
 		claimed := errors.As(err, &safe) && safe.OperationID != nil
+		// The directory refused the password, and the link goes on: the
+		// person chooses another on the same form.
+		if claimed && safe.Resumed != nil && h.setCredential(w, p.ResetFamily, safe.Resumed.Token, safe.Resumed.ExpiresAt) == nil {
+			h.clearCookie(w, p.AccountFamily)
+			if policy, err := b.PasswordPolicy(r.Context(), safe.Resumed.Token); err == nil {
+				h.renderRecovery(w, 422, "Reset password", safe.Resumed.CSRFToken, recoveryPageData{Limited: true, Policy: *policy, Message: refusedPassword})
+				return
+			}
+			h.renderRecovery(w, 422, "Reset password", "", recoveryPageData{Message: refusedPassword, Result: true, Retry: true})
+			return
+		}
 		if claimed || category(err) == "authentication_required" {
 			h.clearCookie(w, p.ResetFamily)
 		}
@@ -235,7 +251,7 @@ func (h *Handler) recovery(w http.ResponseWriter, r *http.Request, b Commands) {
 		}
 		code, msg := recoveryFailure(err)
 		if claimed {
-			msg = "Your password could not be reset. Grant browser sessions remain signed out. Request new instructions before trying again."
+			msg = "Your password could not be reset. You stay signed out in every browser. Ask for a new link to try again."
 		}
 		h.renderRecovery(w, code, "Reset password", "", recoveryPageData{Message: msg, Result: true, Retry: !claimed && category(err) != "authentication_required"})
 		return
@@ -244,7 +260,7 @@ func (h *Handler) recovery(w http.ResponseWriter, r *http.Request, b Commands) {
 	h.clearCookie(w, p.AccountFamily)
 	status, message := 200, "Your password has been reset. Sign in with your new password."
 	if out.State == "uncertain" {
-		status, message = 202, "We couldn’t confirm your new password. Grant browser sessions are signed out. Try signing in with it; if it doesn’t work, request a new reset link."
+		status, message = 202, "We couldn’t confirm your new password. You are signed out in every browser. Try signing in with it; if it doesn’t work, ask for a new link."
 	}
 	h.renderRecovery(w, status, "Reset password", "", recoveryPageData{Message: message, Done: true})
 }
@@ -266,6 +282,11 @@ func (h *Handler) linkStatus(w http.ResponseWriter, r *http.Request, b Commands)
 	if err != nil {
 		return
 	}
+	// A used welcome link: the person may have chosen a password with it,
+	// so the page offers Sign in and Forgot password.
+	if out.Purpose == "enrollment" {
+		w.Header().Set("Link-State", out.State)
+	}
 	io.WriteString(w, linkMessage(*out))
 }
 
@@ -274,13 +295,13 @@ func linkMessage(s p.LinkStatus) string {
 	case "recovery valid", "enrollment valid":
 		return ""
 	case "recovery used":
-		return "This reset link has already been used. Request a new one if you still need to reset your password."
+		return "This reset link has already been used. Ask for a new link if you still need one."
 	case "recovery expired":
-		return "This reset link has expired. Request a new one."
+		return "This reset link has expired. Ask for a new link."
 	case "enrollment used":
-		return "This link has already been used. Sign in with the password you chose, or ask your Grant administrator for a new link."
+		return "This link has already been used."
 	case "enrollment expired":
-		return "This link has expired. Ask your Grant administrator for a new one."
+		return "This link has expired. Ask your administrator for a new one."
 	}
-	return "This link is no longer valid. Use the link in your newest email from Grant, or request new instructions."
+	return "This link no longer works. Use the link in your newest email, or ask for a new link."
 }

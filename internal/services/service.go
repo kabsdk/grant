@@ -20,6 +20,9 @@ type Service struct {
 	UpdatedAt time.Time
 	// Roles are the names of the roles it offers.
 	Roles []string
+	// Audience are the names of the groups whose members may ask for its
+	// roles in My account; none means everyone may.
+	Audience []string
 }
 
 func (s Service) Active() bool { return s.Status == "active" }

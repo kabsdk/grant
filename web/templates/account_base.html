@@ -1,10 +1,12 @@
-{{define "head"}}<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Title}} · Grant</title><link rel="stylesheet" href="/static/account.css"><script src="/static/account.js" defer></script></head><body>
-<header class="top"><div class="top-in"><span class="brand"><span class="mark" aria-hidden="true">G</span>Grant <small>My account</small></span>
-{{if .Actor}}<nav aria-label="My account"><a href="/account"{{if ne .Title "Services"}} aria-current="page"{{end}}>My account</a><a href="/account/services"{{if eq .Title "Services"}} aria-current="page"{{end}}>Services</a></nav>
+{{define "head"}}<!doctype html><html lang="en"{{with .Theme}} data-theme="{{.}}"{{end}}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{if eq .Title "My account"}}My account{{else}}{{.Title}} · My account{{end}}</title><link rel="stylesheet" href="/static/account.css"><script src="/static/account.js" defer></script></head><body>
+<header class="top"><div class="top-in"><span class="brand">{{with .Organization}}{{.}} <small>· My account</small>{{else}}My account{{end}}</span>
+{{if .Actor}}<nav aria-label="My account"><a href="/account"{{if eq .Area "home"}} aria-current="page"{{end}}>Overview</a><a href="/account/services"{{if eq .Area "services"}} aria-current="page"{{end}}>Services</a>
+<a href="/account/requests"{{if eq .Area "requests"}} aria-current="page"{{end}}>Your requests{{with .Nav}}{{if .Mine}}<span class="count" aria-label="{{.Mine}} waiting">{{.Mine}}</span>{{end}}{{end}}</a>
+{{with .Nav}}{{if .Approver}}<a href="/account/approvals"{{if eq $.Area "approvals"}} aria-current="page"{{end}}>Approvals{{if .Waiting}}<span class="count" aria-label="{{.Waiting}} waiting">{{.Waiting}}</span>{{end}}</a>{{end}}{{end}}</nav>
 <div class="who"><span class="mono">{{.Actor.Username}}</span><form method="post" action="/logout">{{template "csrf" .}}<button type="submit">Sign out</button></form></div>{{end}}
 </div></header><main>{{if .Error}}<div class="col"><p class="notice bad" role="alert">{{.Error}}</p></div>{{end}}{{end}}
 {{define "foot"}}</main></body></html>{{end}}
 {{define "csrf"}}<input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}
-{{define "password-rules"}}<ul class="rules" id="password-rules" data-minimum="{{.MinimumLength}}" data-maximum="{{.MaximumLength}}" data-special="{{.RequireSpecial}}" aria-live="polite">
-<li>At least {{.MinimumLength}} characters</li><li>An uppercase letter (A–Z) and a lowercase letter (a–z)</li><li>A number (0–9)</li>{{if .RequireSpecial}}<li>A special character, such as ! or #</li>{{end}}<li>Both entries match</li></ul>
+{{define "password-rules"}}<ul class="rules" id="password-rules" data-minimum="{{.MinimumLength}}" data-maximum="{{.MaximumLength}}" data-mix="{{.RequireMix}}" data-special="{{.RequireSpecial}}" aria-live="polite">
+<li>At least {{.MinimumLength}} characters</li>{{if .RequireMix}}<li>An uppercase letter (A–Z) and a lowercase letter (a–z)</li><li>A number (0–9)</li>{{end}}{{if .RequireSpecial}}<li>A special character, such as ! or #</li>{{end}}<li>Both entries match</li></ul>
 <p class="hint">Common passwords and ones you used before are checked when you save.</p>{{end}}
