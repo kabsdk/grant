@@ -117,19 +117,19 @@ func TestOnlyRootOwnersSwitchSelfServicePasswordReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	signIn := func(username, password string) *http.Cookie {
-		session, err := f.app.LoginPassword(context.Background(), username, password)
+		session, err := f.app.SignIn(context.Background(), application.PasswordAttempt{Username: username, Password: password})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return &http.Cookie{Name: "grant_session", Value: session.Token, Path: "/"}
 	}
 	owner, root := signIn("chat_owner", "chat-owner-fixture-password"), signIn("root_owner", "root-owner-fixture-password")
-	page := uiCall(t, handler, http.MethodGet, "/groups/"+group.ID, nil, owner).Body.String()
-	if !strings.Contains(page, "<strong>Self-service password reset:</strong> off for members.") || !strings.Contains(page, "Only root owners change this.") {
+	page := uiCall(t, handler, http.MethodGet, "/groups/"+group.ID+"/settings", nil, owner).Body.String()
+	if !strings.Contains(page, "<dt>Password reset</dt><dd>Off for members</dd>") {
 		t.Fatalf("group page: %s", page)
 	}
 	form := uiCall(t, handler, http.MethodGet, "/groups/"+group.ID+"/edit", nil, owner).Body.String()
-	if strings.Contains(form, `name="self_service_password_reset"`) || !strings.Contains(form, "Off for members. Only root owners change this.") {
+	if strings.Contains(form, `name="self_service_password_reset"`) || !strings.Contains(form, "Members can't reset a forgotten password by email. Only root owners change this.") {
 		t.Fatalf("the domain owner's form offers the switch: %s", form)
 	}
 	saved := uiCall(t, handler, http.MethodPost, "/groups/"+group.ID+"/edit", url.Values{"csrf_token": {formValue(t, form, "csrf_token")},
@@ -318,7 +318,7 @@ func TestEmailedResetIsRefusedForBlockedPeople(t *testing.T) {
 	if err := f.app.ConfigureAdministratorPassword(ctx, adminPassword, application.DefaultBuiltinPasswordPolicy()); err != nil {
 		t.Fatal(err)
 	}
-	session, err := f.app.LoginBuiltin(ctx, application.BreakGlassUsername, adminPassword)
+	session, err := f.app.SignInBreakGlass(ctx, application.PasswordAttempt{Username: application.BreakGlassUsername, Password: adminPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,9 +327,9 @@ func TestEmailedResetIsRefusedForBlockedPeople(t *testing.T) {
 		t.Fatal(err)
 	}
 	cookie := &http.Cookie{Name: "grant_session", Value: session.Token, Path: "/"}
-	page := uiCall(t, ui, http.MethodGet, "/users/"+blocked, nil, cookie).Body.String()
-	for _, want := range []string{"<strong>Self-service password reset:</strong> off — blocked_admin is a member of:",
-		"<li>System administrators (g_sys_admin) — through Infrastructure administrators (g_infra_admin)</li>"} {
+	page := uiCall(t, ui, http.MethodGet, "/users/"+blocked+"/password", nil, cookie).Body.String()
+	for _, want := range []string{"<dt>Forgot password</dt><dd><div>Off, because of</div>",
+		"<div>System administrators (g_sys_admin) — through Infrastructure administrators (g_infra_admin)</div>"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("person page lacks %q: %s", want, page)
 		}
@@ -337,8 +337,8 @@ func TestEmailedResetIsRefusedForBlockedPeople(t *testing.T) {
 	if strings.Contains(page, "/password-reset\"") {
 		t.Fatalf("the person page offers an emailed link: %s", page)
 	}
-	page = uiCall(t, ui, http.MethodGet, "/users/"+plain, nil, cookie).Body.String()
-	if !strings.Contains(page, "<strong>Self-service password reset:</strong> allowed.") || !strings.Contains(page, "/password-reset\"") {
+	page = uiCall(t, ui, http.MethodGet, "/users/"+plain+"/password", nil, cookie).Body.String()
+	if !strings.Contains(page, "<dt>Forgot password</dt><dd>Allowed</dd>") || !strings.Contains(page, "/password-reset\"") {
 		t.Fatalf("allowed person page: %s", page)
 	}
 
@@ -426,7 +426,7 @@ func TestResetLinksAreShownOnceToTheAdministrator(t *testing.T) {
 	if err := f.app.ConfigureAdministratorPassword(ctx, adminPassword, application.DefaultBuiltinPasswordPolicy()); err != nil {
 		t.Fatal(err)
 	}
-	session, err := f.app.LoginBuiltin(ctx, application.BreakGlassUsername, adminPassword)
+	session, err := f.app.SignInBreakGlass(ctx, application.PasswordAttempt{Username: application.BreakGlassUsername, Password: adminPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,9 +435,9 @@ func TestResetLinksAreShownOnceToTheAdministrator(t *testing.T) {
 		t.Fatal(err)
 	}
 	cookie := &http.Cookie{Name: "grant_session", Value: session.Token, Path: "/"}
-	page := uiCall(t, ui, http.MethodGet, "/users/"+ownerID, nil, cookie).Body.String()
+	page := uiCall(t, ui, http.MethodGet, "/users/"+ownerID+"/password", nil, cookie).Body.String()
 	if !strings.Contains(page, `action="/users/`+ownerID+`/reset-link"`) || strings.Contains(page, "/password-reset\"") ||
-		!strings.Contains(page, "<strong>Make a reset link</strong> shows a link") {
+		!strings.Contains(page, "make a reset link and hand it over yourself") {
 		t.Fatalf("person page: %s", page)
 	}
 	if get := uiCall(t, ui, http.MethodGet, "/users/"+ownerID+"/reset-link", nil, cookie); get.Code == http.StatusOK {
@@ -447,8 +447,8 @@ func TestResetLinksAreShownOnceToTheAdministrator(t *testing.T) {
 	body := shown.Body.String()
 	start := strings.Index(body, "https://accounts.example.test/reset-password#token=")
 	if shown.Code != http.StatusOK || start < 0 || shown.Header().Get("Cache-Control") != "no-store" || shown.Header().Get("Pragma") != "no-cache" ||
-		!strings.Contains(body, "Grant emails only_admin's confirmed address a notice, without the link, that you made it.") ||
-		!strings.Contains(body, "doesn't confirm only_admin's email address") {
+		!strings.Contains(body, "only_admin gets an email, without the link, saying you made it.") ||
+		!strings.Contains(body, "Opening it doesn't confirm the email address.") {
 		t.Fatalf("reset link page: %d %v %s", shown.Code, shown.Header(), body)
 	}
 	uiLink := body[start : start+len("https://accounts.example.test/reset-password#token=")+43]
@@ -490,4 +490,59 @@ func TestResetLinksAreShownOnceToTheAdministrator(t *testing.T) {
 		!strings.Contains(history, `"username":"administrator"`) {
 		t.Fatalf("history: %s", history)
 	}
+}
+
+// For a person whose self-service reset is off, a mailbox isn't enough to
+// choose their password, so changing their address or making them a reset
+// link is a root owner's: a user-management delegate does both only for
+// everyone else.
+func TestOnlyRootOwnersRecoverPeopleWhoseResetIsOff(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	adminID, _ := bootstrapWithToken(t, f)
+	admin := as(adminID)
+	store, err := accountmail.NewStore(f.pool, "https://accounts.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := accounts.NewInvitationIssuer(ctx, f.pool, accountconfig.Config{Origin: "https://accounts.example.test"}, store, readyDirectory{}, change.PostgresRecorder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.app.ConfigurePersonOnboarding(issuer)
+	if _, err := f.pool.Exec(ctx, `UPDATE person_password_policy SET projection_status='applied',applied_revision=revision`); err != nil {
+		t.Fatal(err)
+	}
+	blockedID, plainID, helpdeskID := f.user("ssh_person"), f.user("plain_person"), f.user("helpdesk")
+	ssh := mustCreateGroup(t, f, "g_infra_ssh", "Infrastructure SSH")
+	turnResetOff(t, f, ssh)
+	if _, err := f.app.AddUserToGroup(ctx, application.UserGroupCommand{UserID: blockedID, GroupID: ssh}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.app.CreateRole(admin, application.CreateRole{Name: "r_helpdesk", DisplayName: "Help desk"})
+	mustAllow(t, "create r_helpdesk", err)
+	_, err = f.app.CreateDelegation(admin, application.CreateDelegation{Role: "r_helpdesk", Actions: []string{application.ActionManageUsers}})
+	mustAllow(t, "delegate user management", err)
+	_, err = f.app.AssignRoleToUser(admin, application.UserRoleCommand{UserID: helpdeskID, RoleID: roleID(t, f, "r_helpdesk")})
+	mustAllow(t, "assign r_helpdesk", err)
+	email := func(actor context.Context, userID, to string) error {
+		_, err := f.app.PatchUser(actor, application.UserPatch{ID: userID, Email: &to, ExpectedRevision: revisionOf(t, f, "users", userID)})
+		return err
+	}
+	helpdesk := as(helpdeskID)
+
+	mustForbid(t, "the help desk changes a reset-off person's email", email(helpdesk, blockedID, "elsewhere@example.test"))
+	_, err = f.app.MakePasswordResetLink(helpdesk, "ssh_person")
+	mustForbid(t, "the help desk makes a reset-off person a link", err)
+	// The rest of the person stays the help desk's.
+	surname := "Renamed"
+	_, err = f.app.PatchUser(helpdesk, application.UserPatch{ID: blockedID, Surname: &surname, ExpectedRevision: revisionOf(t, f, "users", blockedID)})
+	mustAllow(t, "the help desk edits a reset-off person's name", err)
+	mustAllow(t, "the help desk changes an ordinary person's email", email(helpdesk, plainID, "plain-moved@example.test"))
+	_, err = f.app.MakePasswordResetLink(helpdesk, "plain_person")
+	mustAllow(t, "the help desk makes an ordinary person a link", err)
+
+	mustAllow(t, "a root owner changes a reset-off person's email", email(admin, blockedID, "elsewhere@example.test"))
+	_, err = f.app.MakePasswordResetLink(admin, "ssh_person")
+	mustAllow(t, "a root owner makes a reset-off person a link", err)
 }

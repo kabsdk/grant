@@ -14,12 +14,20 @@ import (
 // file is grant.yaml as written. Every key is listed here; any other key
 // stops Grant.
 type file struct {
-	Database                    database     `yaml:"database"`
-	ServiceAccountEncryptionKey string       `yaml:"service_account_encryption_key"`
-	POSIXIDs                    posixIDs     `yaml:"posix_ids"`
-	LDAP                        *ldapSection `yaml:"ldap"`
-	Management                  management   `yaml:"management_ui"`
-	SelfService                 *selfService `yaml:"selfservice_ui"`
+	Database                    database      `yaml:"database"`
+	ServiceAccountEncryptionKey string        `yaml:"service_account_encryption_key"`
+	POSIXIDs                    posixIDs      `yaml:"posix_ids"`
+	POSIXDefaults               posixDefaults `yaml:"posix_defaults"`
+	ReservedUsernames           []string      `yaml:"reserved_usernames"`
+	LDAP                        *ldapSection  `yaml:"ldap"`
+	Management                  management    `yaml:"management_ui"`
+	SelfService                 *selfService  `yaml:"selfservice_ui"`
+	History                     history       `yaml:"history"`
+	TimeZone                    string        `yaml:"time_zone"`
+}
+
+type history struct {
+	SignInDays int `yaml:"sign_in_days"`
 }
 
 type database struct {
@@ -31,6 +39,12 @@ type database struct {
 type posixIDs struct {
 	Min int `yaml:"min"`
 	Max int `yaml:"max"`
+}
+
+type posixDefaults struct {
+	HomeBase     string `yaml:"home_base"`
+	Shell        string `yaml:"shell"`
+	ServiceShell string `yaml:"service_shell"`
 }
 
 type ldapSection struct {
@@ -58,9 +72,8 @@ type ldapSection struct {
 }
 
 type syncSection struct {
-	Interval          string `yaml:"interval"`
-	RunTimeout        string `yaml:"run_timeout"`
-	MaxRemovalsPerRun *int   `yaml:"max_removals_per_run"`
+	Interval   string `yaml:"interval"`
+	RunTimeout string `yaml:"run_timeout"`
 }
 
 type listenSection struct {
@@ -85,6 +98,10 @@ type oidcSection struct {
 	ProviderName  string `yaml:"provider_name"`
 	UsernameClaim string `yaml:"username_claim"`
 	ForceLogin    bool   `yaml:"force_login"`
+	// RequiredACR lists the authentication context classes, such as one
+	// that means the provider asked for a second factor, of which an ID
+	// token must carry one.
+	RequiredACR []string `yaml:"required_acr"`
 }
 
 type management struct {
@@ -95,6 +112,7 @@ type management struct {
 	AdminPasswordMinLength int            `yaml:"admin_password_min_length"`
 	AdminPasswordBlocklist *bool          `yaml:"admin_password_blocklist"`
 	SignIn                 *signInSection `yaml:"sign_in"`
+	TrustedProxies         []string       `yaml:"trusted_proxies"`
 }
 
 type selfService struct {
@@ -109,11 +127,12 @@ type selfService struct {
 }
 
 type mailSection struct {
-	From     string `yaml:"from"`
-	SMTP     string `yaml:"smtp"`
-	TLS      string `yaml:"tls"`
-	Username string `yaml:"username"`
-	Password string `yaml:"password"`
+	From         string `yaml:"from"`
+	SMTP         string `yaml:"smtp"`
+	TLS          string `yaml:"tls"`
+	Username     string `yaml:"username"`
+	Password     string `yaml:"password"`
+	Organization string `yaml:"organization"`
 }
 
 // decode reads data into a file. Before decoding, it checks every key against
@@ -141,7 +160,8 @@ func decode(data []byte, getenv func(string) (string, bool)) (file, error) {
 // removedSettings are settings earlier releases had. Each gets its own message,
 // so an upgrade says what to do instead of calling the setting unknown.
 var removedSettings = map[string]string{
-	"ldap.sync.mode": "was removed: Grant now always corrects and deletes what it doesn't know in its LDAP subtrees. Delete this line",
+	"ldap.sync.mode":                 "was removed: Grant now always corrects and deletes what it doesn't know in its LDAP subtrees. Delete this line",
+	"ldap.sync.max_removals_per_run": "was removed: a run makes every change Grant's data calls for, however many. Delete this line",
 }
 
 func prepare(node *yaml.Node, t reflect.Type, path string, getenv func(string) (string, bool), seen map[*yaml.Node]bool) error {

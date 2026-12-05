@@ -104,7 +104,7 @@ func TestSignInTimingEntryIsCreatedWhenMissing(t *testing.T) {
 }
 
 // Grant deletes every user entry below its bases that it didn't make, but
-// never the timing entry, and keeping it is no removal for the removal limit.
+// never the timing entry.
 func TestSignInTimingEntryIsKeptAndNeverDeleted(t *testing.T) {
 	ctx := context.Background()
 	for _, listed := range []bool{true, false} {
@@ -117,7 +117,6 @@ func TestSignInTimingEntryIsKeptAndNeverDeleted(t *testing.T) {
 			directory = unlistedTimingDirectory{fake}
 		}
 		config := testConfig()
-		config.MaxRemovalsPerRun = 0
 		plan, err := Reconcile(ctx, config, aliceOnly(), directory, true)
 		if err != nil || len(plan.Planned) != 0 || len(plan.Errors) != 0 {
 			t.Fatalf("listed=%v: dry run planned=%q errors=%q err=%v", listed, plan.Planned, plan.Errors, err)

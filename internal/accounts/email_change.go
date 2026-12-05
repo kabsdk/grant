@@ -43,20 +43,23 @@ func (s *Service) emailActor(ctx context.Context, tx pgx.Tx, token p.Secret) (ac
 	return s.mailActor(ctx, tx, token)
 }
 
+// mailBudget admits one account email for a person: one per MailInterval,
+// five an hour.
 func mailBudget(ctx context.Context, tx pgx.Tx, userID string) error {
-	var recent bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM account_mail_outbox WHERE user_id=$1 AND created_at>clock_timestamp()-interval '1 minute')`, userID).Scan(&recent); err != nil {
+	var next *time.Time
+	if err := tx.QueryRow(ctx, `SELECT max(created_at)+make_interval(secs=>$2) FROM account_mail_outbox
+		WHERE user_id=$1 AND created_at>clock_timestamp()-make_interval(secs=>$2)`, userID, accountstate.MailInterval.Seconds()).Scan(&next); err != nil {
 		return err
 	}
-	if recent {
-		return denied("rate_limited")
+	if next != nil {
+		return limited(*next)
 	}
-	allowed, err := budget(ctx, tx, "mail_user", userID, 5, 3600)
+	allowed, ends, err := budget(ctx, tx, "mail_user", userID, 5, 3600)
 	if err != nil {
 		return err
 	}
 	if !allowed {
-		return denied("rate_limited")
+		return limited(ends)
 	}
 	return nil
 }
@@ -128,7 +131,8 @@ func (s *Service) RequestEmailChange(ctx context.Context, token p.Secret, reques
 		var id string
 		var expires time.Time
 		err = tx.QueryRow(ctx, `INSERT INTO account_workflows(user_id,purpose,email_version,credential_version,recovery_version,lifecycle_version,proposed_email,previous_email,expires_at)
-  VALUES($1,'email_change',$2,$3,$4,$5,$6,$7,clock_timestamp()+interval '24 hours') RETURNING id::text,expires_at`, a.userID, state.EmailVersion, state.CredentialVersion, state.RecoveryVersion, state.LifecycleVersion, request.ProposedEmail, previous).Scan(&id, &expires)
+  VALUES($1,'email_change',$2,$3,$4,$5,$6,$7,clock_timestamp()+make_interval(secs=>$8)) RETURNING id::text,expires_at`, a.userID, state.EmailVersion, state.CredentialVersion, state.RecoveryVersion, state.LifecycleVersion, request.ProposedEmail, previous,
+			accountstate.LinkLifetime.Seconds()).Scan(&id, &expires)
 		if err != nil {
 			return err
 		}
@@ -314,7 +318,7 @@ func (s *Service) ActivateEmailChange(ctx context.Context, token p.Secret, id p.
 			return err
 		}
 		for _, notice := range []struct{ purpose, recipient string }{{"email_change_completed_old", previous}, {"email_change_completed_new", proposed}} {
-			if err = s.mail.Enqueue(ctx, tx, accountmail.Binding{ID: string(p.CorrelationID()), UserID: a.userID, WorkflowID: string(id), Purpose: notice.purpose, ExpiresAt: time.Now().Add(24 * time.Hour)}, notice.recipient, ""); err != nil {
+			if err = s.mail.Enqueue(ctx, tx, accountmail.Binding{ID: string(p.CorrelationID()), UserID: a.userID, WorkflowID: string(id), Purpose: notice.purpose, ExpiresAt: time.Now().Add(accountstate.LinkLifetime)}, notice.recipient, ""); err != nil {
 				return err
 			}
 		}

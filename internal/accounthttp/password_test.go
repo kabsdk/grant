@@ -69,6 +69,9 @@ func TestPasswordBrowserRequiresCurrentAndNeverReflectsSecrets(t *testing.T) {
 				if w.Code != status {
 					t.Fatalf("got %d want %d", w.Code, status)
 				}
+				if body := w.Body.String(); strings.Contains(body, "API token") || kind == "directory_rejected" && !strings.Contains(body, "Not changed: it may be one you used before.") {
+					t.Fatal("password result talks about API tokens, or a refused password isn't explained")
+				}
 				for _, secret := range []string{"old exact secret", "new long secret password"} {
 					if strings.Contains(w.Body.String(), secret) {
 						t.Fatal("password reflected")

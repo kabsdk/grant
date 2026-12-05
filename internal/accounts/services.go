@@ -10,16 +10,26 @@ import (
 )
 
 // Catalog is management's service catalog and request workflow, for one
-// signed-in person. Requests follow management's rules and approvers; the
-// portal never decides or cancels anyone else's request.
+// signed-in person. Requests follow management's rules and approvers: a
+// person decides the requests management lets them decide, and withdraws
+// only their own.
 type Catalog interface {
 	PersonServices(ctx context.Context, userID string) ([]p.CatalogService, error)
-	PersonRequests(ctx context.Context, userID string) ([]p.CatalogRequest, error)
-	RequestServiceRole(ctx context.Context, userID, serviceID, roleID string) error
+	// PersonAccess lists the roles and groups the person holds directly.
+	PersonAccess(ctx context.Context, userID string) ([]p.Holding, error)
+	RequestServiceRole(ctx context.Context, userID, serviceID, roleID, duration, reason string) error
 	WithdrawServiceRequest(ctx context.Context, userID, requestID string) error
+	RequestNav(ctx context.Context, userID string) (p.RequestNav, error)
+	// PersonRequestList lists up to limit requests in the query's view.
+	PersonRequestList(ctx context.Context, userID string, query p.RequestQuery, limit int) (p.RequestList, error)
+	// PersonRequest reads a request the person may see, and is not_found
+	// for any other.
+	PersonRequest(ctx context.Context, userID, requestID string) (p.RequestDetail, error)
+	DecideRequest(ctx context.Context, userID, requestID string, decision p.RequestDecision) (p.DecisionOutcome, error)
 }
 
-// serviceRequestsPerHour bounds request and withdrawal churn from one person.
+// serviceRequestsPerHour bounds withdrawals from one person. Requests are
+// bounded by management's own limit, which holds however a person asks.
 const serviceRequestsPerHour = 30
 
 func (s *Service) ConfigureCatalog(catalog Catalog) {
@@ -41,12 +51,12 @@ func (s *Service) signedIn(ctx context.Context, token p.Secret, counted bool) (c
 			return err
 		}
 		if counted {
-			allowed, err := budget(ctx, tx, "service_request", a.userID, serviceRequestsPerHour, 3600)
+			allowed, ends, err := budget(ctx, tx, "service_request", a.userID, serviceRequestsPerHour, 3600)
 			if err != nil {
 				return err
 			}
 			if !allowed {
-				return denied("rate_limited")
+				return limited(ends)
 			}
 		}
 		return tx.QueryRow(ctx, `SELECT username FROM users WHERE id=$1`, a.userID).Scan(&username)
@@ -67,11 +77,11 @@ func (s *Service) Services(ctx context.Context, token p.Secret) (*p.ServiceCatal
 	if err != nil {
 		return nil, err
 	}
-	requests, err := s.catalog.PersonRequests(ctx, a.userID)
+	access, err := s.catalog.PersonAccess(ctx, a.userID)
 	if err != nil {
 		return nil, err
 	}
-	return &p.ServiceCatalog{Username: username, Services: services, Requests: requests}, nil
+	return &p.ServiceCatalog{Username: username, Services: services, Access: access}, nil
 }
 
 func (s *Service) RequestServiceRole(ctx context.Context, token p.Secret, request p.ServiceRoleRequest) error {
@@ -81,11 +91,11 @@ func (s *Service) RequestServiceRole(ctx context.Context, token p.Secret, reques
 	if err := s.browser(token, p.AccountFamily, request.BrowserContext); err != nil {
 		return err
 	}
-	ctx, a, _, err := s.signedIn(ctx, token, true)
+	ctx, a, _, err := s.signedIn(ctx, token, false)
 	if err != nil {
 		return err
 	}
-	return s.catalog.RequestServiceRole(ctx, a.userID, string(request.ServiceID), string(request.RoleID))
+	return s.catalog.RequestServiceRole(ctx, a.userID, string(request.ServiceID), string(request.RoleID), request.Duration, request.Reason)
 }
 
 func (s *Service) WithdrawServiceRequest(ctx context.Context, token p.Secret, id p.ID, request p.EmptyMutation) error {

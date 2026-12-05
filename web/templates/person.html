@@ -1,0 +1,85 @@
+{{/* A person or service account, one tab at a time. */}}
+{{define "user_page"}}{{template "head" .}}{{$d := .Data}}{{$u := $d.User}}{{$person := ne $u.Kind "service"}}{{$active := eq $u.Status "active"}}
+{{template "itemhead" (dict "H" $d.Head "CSRF" .CSRF)}}
+<div class="sh-body">
+{{with $d.RootOnly}}{{if or (eq $d.Tab "") (eq $d.Tab "password")}}<p class="note">Only a root owner manages this account: {{.}}.</p>{{end}}{{end}}
+{{if eq $d.Tab ""}}
+{{if $d.BreakGlass}}<div class="prose"><p>The last-resort account. It always owns the root domain, can't be changed, disabled or retired, and never reaches LDAP.</p><p>Its password comes only from <code>management_ui.admin_password</code>. Use a personal account for daily work.</p></div>
+{{with $d.Tokens}}{{template "api_token_section" (dict "UserID" .UserID "Username" .Username "UserKind" .UserKind "Active" .Active "Administrator" .Administrator "AdministratorTokenActive" .AdministratorTokenActive "Tokens" .Tokens "CSRF" $.CSRF)}}{{end}}
+{{else}}<section class="ss">{{template "ssh" "Profile"}}<dl class="facts"><dt>Name</dt><dd>{{$u.DisplayName}}</dd>
+{{if $person}}{{if $u.Surname}}<dt>Surname</dt><dd>{{$u.Surname}}</dd>{{end}}{{if not $d.Withheld}}<dt>Email</dt><dd>{{if $u.Email}}<span class="inl">{{$u.Email}}{{if $d.EmailVerified}}<span class="muted">Confirmed</span>{{else}}<span class="pill warn">Not confirmed</span>{{with $d.VerificationSentAt}}<span class="muted">Link sent {{stamp .}}</span>{{end}}{{end}}</span>{{else}}<span class="muted">None</span>{{end}}</dd>{{end}}
+{{else}}<dt>Domain</dt><dd><a class="nm" href="/domain/{{$u.Domain}}">{{displayPath $u.Domain}}</a></dd>{{end}}
+<dt>Kind</dt><dd>{{if $person}}Person{{else}}Service account{{end}}</dd></dl></section>
+{{with $d.Offboarding}}{{template "offboarding_section" (dict "O" . "U" $u "D" $d)}}{{end}}
+{{with $d.SignIn}}{{template "signin_section" (dict "S" . "U" $u "CSRF" $.CSRF "Manage" $d.Manage "Root" $.Anywhere.administer_system "Offboarding" $d.Offboarding)}}{{end}}
+{{with $d.LDAP}}{{template "ldap_section" (dict "L" . "U" $u "Explorer" $.Anywhere.administer_system "Offboarding" $d.Offboarding)}}{{end}}
+<section class="ss">{{template "ssh" "At a glance"}}<dl class="facts">
+<dt>Given directly</dt><dd><a href="{{$d.Base}}/access">{{plural (add (len $d.DirectRoles) (len $d.DirectGroups)) "role or group" "roles and groups"}}</a></dd>
+<dt>Groups in all</dt><dd><a href="{{$d.Base}}/access?view=every">{{plural $d.Groups "group" "groups"}}</a>{{if not $active}} <span class="muted">· none while {{$u.Status}}</span>{{end}}</dd>
+{{if and $d.Owns (not $d.Offboarding)}}<dt>Owns</dt><dd><span class="inl">{{range $d.Owns}}<a class="nm" href="/domains/{{.ID}}">{{.DisplayName}}</a>{{end}}</span></dd>{{end}}
+</dl></section>{{end}}
+
+{{else if eq $d.Tab "access"}}
+<div class="subbar"><span class="seg" role="group" aria-label="View"><a href="{{$d.Base}}/access"{{if eq $d.View "given"}} aria-current="true"{{end}}>What was given <span class="c">{{add (add (len $d.DirectRoles) (len $d.DirectGroups)) 1}}</span></a><a href="{{$d.Base}}/access?view=every"{{if eq $d.View "every"}} aria-current="true"{{end}}>Every group <span class="c">{{$d.Groups}}</span></a></span><span class="grow"></span>
+{{if eq $d.View "every"}}<form method="get" action="{{$d.Base}}/access" data-live role="search"><input type="hidden" name="view" value="every">{{template "searchfield" (dict "Value" $d.Query "Label" "Filter groups")}}</form>
+{{else if and .Anywhere.manage_members $active}}<form class="addrow" method="post" action="/users/{{$u.ID}}/access/add">{{template "csrf" .}}<input type="text" name="name" data-suggest="grantable" placeholder="Role or group" aria-label="Role or group to give" autocomplete="off" required>{{template "howlong" $d.HowLong}}<button class="small">{{icon "plus"}}Give</button></form>{{end}}</div>
+{{if eq $d.View "given"}}{{template "givetree" (dict "Rows" $d.Given "Head" "Role or group" "RemoveRole" (and .Anywhere.manage_members (printf "/users/%s/role-assignments/%%s/remove" $u.ID)) "RemoveGroup" (and .Anywhere.manage_members (printf "/users/%s/group-memberships/%%s/remove" $u.ID)) "CSRF" .CSRF
+  "Ends" true "EndURL" (and .Anywhere.manage_members (printf "/%%ss/%%s/members/%s/end?next=/users/%s/access" $u.Username $u.Username)) "Label" $u.DisplayName)}}
+{{else}}<div id="alist" data-live-part>{{if $d.Every}}<table class="fixed tree every"><thead><tr><th style="width:40%">Group</th><th>How</th><th style="width:120px">Ends</th></tr></thead><tbody>
+{{range $d.Every}}{{$g := .}}{{$w := index .Ways 0}}{{$k := printf "ue/%s" .Name}}{{$n := len .Ways}}<tr class="rt-top"><td class="cut gcell" title="{{(index $d.Index (printf "g:%s" .Name)).DisplayName}}"><button type="button" class="twist" data-k="{{$k}}" aria-expanded="false" aria-label="Show every way {{$u.Username}} has {{.Name}}">{{icon "chev"}}</button><a class="nm" href="/groups/{{.Name}}">{{.Name}}</a></td>
+<td class="cut">{{if gt $n 1}}<span class="ways" title="{{plural (sub $n 1) "more way" "more ways"}}">+{{sub $n 1}}</span>{{end}}{{template "how" $w}}</td><td>{{template "ends" $w.EndsOn}}</td></tr>
+{{range $i, $x := .Ways}}<tr class="rt folded{{if eq (add $i 1) $n}} last{{end}}" data-p="{{$k}}"><td colspan="3"><div class="rt-g"><span class="rt-how">{{template "how" $x}}</span><span class="rt-at">{{if $x.Everyone}}Every account has it{{else if $x.GivenAt}}Given {{dayOf $x.GivenAt}}{{with $x.GivenBy}} by {{.}}{{end}}{{end}}</span><span class="rt-end{{if and (eq $i 0) (gt $n 1)}} dec{{end}}"{{if and (eq $i 0) (gt $n 1)}} title="This end decides"{{end}}>{{template "ends" $x.EndsOn}}</span></div></td></tr>
+{{end}}{{end}}</tbody></table>
+{{else}}<p class="empty">{{if $d.Query}}No group matches.{{else if not $active}}None while {{$u.Status}}.{{else}}None.{{end}}</p>{{end}}</div>{{end}}
+
+{{else if eq $d.Tab "password"}}
+{{if $person}}{{$blocked := $d.PasswordResetBlockedBy}}<section class="ss">{{template "ssh" "Password"}}<dl class="facts">
+<dt>Forgot password</dt><dd>{{if $blocked}}<div>Off, because of</div>{{range $blocked}}<div>{{.}}</div>{{end}}{{else}}Allowed{{end}}</dd></dl>
+{{if and $d.Manage $active (or $d.PasswordReset $d.EmailVerification $d.ResetLink)}}<div class="btnrow">
+{{if and $d.PasswordReset (not $blocked) (not $d.RecoveryRefusal)}}<form method="post" action="/users/{{$u.ID}}/password-reset">{{template "csrf" .}}<button>{{if $d.HasPassword}}Send password reset link{{else}}Send welcome email{{end}}</button></form>{{end}}
+{{if and $d.ResetLink (not $d.RecoveryRefusal)}}<form method="post" action="/users/{{$u.ID}}/reset-link">{{template "csrf" .}}<button>Make a reset link</button></form>{{end}}
+{{if and $d.EmailVerification $d.HasPassword (not $d.EmailVerified)}}<form method="post" action="/users/{{$u.ID}}/email-verification">{{template "csrf" .}}<button{{if $d.VerificationSentAt}} disabled title="Sent; waiting for {{$u.Username}} to confirm"{{end}}>Send confirmation email</button></form>{{end}}</div>
+<p class="note">{{with $d.RecoveryRefusal}}Only a root owner can make {{$u.Username}} a reset link or change their email: {{.}}. {{else}}{{if $blocked}}No email link while forgot password is off: make a reset link and hand it over yourself. {{else if $d.ResetLink}}A reset link is shown once, for you to hand over. {{end}}{{end}}Only {{$u.Username}} ever chooses the password.</p>{{end}}</section>
+{{else if $d.Password}}{{template "service_password_section" .}}{{end}}
+{{with $d.Tokens}}{{template "api_token_section" (dict "UserID" .UserID "Username" .Username "UserKind" .UserKind "Active" .Active "Administrator" .Administrator "AdministratorTokenActive" .AdministratorTokenActive "Tokens" .Tokens "CSRF" $.CSRF)}}{{end}}
+
+{{else if eq $d.Tab "history"}}{{template "historytab" $d.History}}
+
+{{else if eq $d.Tab "settings"}}<section class="ss">{{template "ssh" "Linux account"}}<dl class="facts"><dt>UID</dt><dd><code>{{$u.UIDNumber}}</code></dd><dt>Home directory</dt><dd><code>{{$u.HomeDirectory}}</code></dd><dt>Login shell</dt><dd><code>{{$u.LoginShell}}</code></dd></dl>
+<p class="note">Usernames and UIDs never change.</p></section>{{end}}
+</div>
+{{template "foot" .}}{{end}}
+
+{{/* What can keep a person from signing in, one row each. */}}
+{{define "signin_section"}}{{$s := .S}}{{$u := .U}}<section class="ss">{{template "ssh" "Sign-in"}}<dl class="facts">
+{{if eq $u.Status "retired"}}<dt>Account</dt><dd><span class="inl"><span class="pill err">Retired</span><span class="muted">Can't sign in</span></span></dd>
+{{else}}<dt>Account</dt><dd>{{if eq $u.Status "active"}}Active{{else}}<span class="inl"><span class="pill warn">Disabled</span><span class="muted">Can't sign in anywhere</span></span>{{end}}</dd>
+<dt>Password</dt><dd>{{if $s.PasswordChosenAt}}Chosen {{dayOf $s.PasswordChosenAt}}{{else if $s.WelcomeSentAt}}<span class="inl"><span class="pill warn">Not chosen yet</span><span class="muted">Email to choose one sent {{dayOf $s.WelcomeSentAt}}</span></span>{{else}}<span class="muted">Not chosen in Grant</span>{{end}}</dd>
+<dt>Lockout</dt><dd>{{if $s.Locks}}<span class="inl">{{range $s.Locks}}<span class="pill warn">Locked</span><span>{{.Where}}, until {{clockTime .Until}}</span><span class="muted">{{plural .Failures "wrong password" "wrong passwords"}}</span>{{end}}{{if .Manage}}<form method="post" action="/users/{{$u.ID}}/sign-in/unlock">{{template "csrf" $}}<button class="small">Unlock</button></form>{{end}}</span>{{else}}<span class="muted">None</span>{{end}}</dd>
+{{with $s.SingleSignOn}}<dt>Single sign-on</dt><dd>{{if eq . "linked"}}{{if $.Root}}<span class="inl"><span>Linked</span><form method="post" action="/users/{{$u.ID}}/sign-in/unlink">{{template "csrf" $}}<button class="small" data-confirm="Unlink single sign-on from {{$u.Username}}? Sessions it started end; their next single sign-on links again.">Unlink</button></form></span>{{else}}Linked{{end}}{{else if eq . "allowed"}}<span class="inl"><span>Not linked</span><span class="muted">A first sign-in may link it until {{clockTime $s.LinkAllowedUntil}}</span>{{if $.Root}}<form method="post" action="/users/{{$u.ID}}/sign-in/withdraw-link">{{template "csrf" $}}<button class="small">Withdraw</button></form>{{end}}</span>{{else if eq . "held"}}<span class="inl"><span>Not linked</span><span class="muted">They administer something, so a root owner allows the first link</span>{{if and $.Root (eq $u.Status "active")}}<form method="post" action="/users/{{$u.ID}}/sign-in/allow-link">{{template "csrf" $}}<button class="small">Allow for an hour</button></form>{{end}}</span>{{else}}<span class="inl"><span>Not linked</span><span class="muted">Links at their first sign-in</span></span>{{end}}</dd>{{end}}
+<dt>Last sign-in</dt><dd>{{if $s.LastSignIn}}{{stamp $s.LastSignIn}}<span class="muted"> · {{$s.LastSignInWhere}}</span>{{else}}<span class="muted">Never</span>{{end}}</dd>
+{{if not .Offboarding}}<dt>Sessions</dt><dd>{{if $s.Sessions}}<span class="inl">{{plural $s.Sessions "open session" "open sessions"}}{{if .Manage}}<form method="post" action="/users/{{$u.ID}}/sessions/end">{{template "csrf" $}}<button class="small" data-confirm="Sign {{$u.Username}} out of Management and My account everywhere? Their password stays.">Sign out everywhere</button></form>{{end}}</span>{{else}}<span class="muted">None open</span>{{end}}</dd>{{end}}{{end}}
+</dl></section>{{end}}
+
+{{/* After Disable or Retire: what is closed, and what is left, one row each. */}}
+{{define "offboarding_section"}}{{$o := .O}}{{$u := .U}}{{$d := .D}}{{$l := $d.LDAP}}<section class="ss">{{template "ssh" "Offboarding"}}<dl class="facts">
+<dt>Sessions</dt><dd><span class="inl"><span class="pill ok">Done</span><span class="muted">Ended in Management and My account</span></span></dd>
+<dt>API tokens</dt><dd><span class="inl"><span class="pill ok">Done</span><span class="muted">Ended</span></span></dd>
+<dt>Admin rights</dt><dd><span class="inl"><span class="pill ok">Done</span><span class="muted">Ownerships and delegations give nothing while {{$u.Status}}</span></span></dd>
+<dt>Directory groups</dt><dd>{{if not $l}}<span class="muted">LDAP isn't used</span>{{else if $l.Error}}<span class="muted">Can't read the directory now</span>{{else if or (not $l.Found) (not $l.Groups)}}<span class="inl"><span class="pill ok">Done</span><span class="muted">In no group</span></span>{{else}}<span class="inl"><span class="pill warn">Waiting</span><span class="muted">{{plural $l.Groups "group" "groups"}} left; the next sync removes them</span><a class="button small ghost" href="/operations/ldap">Directory sync</a></span>{{end}}</dd>
+{{if and $l (not $l.Error) $l.Found}}<dt>Directory sign-in</dt><dd>{{if not $l.LockAttribute}}<span class="inl"><span class="pill warn">Open</span><span class="muted">No account lock is set, so the password still works; block it in the directory</span></span>{{else if $l.Locked}}<span class="inl"><span class="pill ok">Done</span><span class="muted">The directory refuses the password</span></span>{{else}}<span class="inl"><span class="pill warn">Waiting</span><span class="muted">The next sync locks it</span></span>{{end}}</dd>{{end}}
+<dt>Passwords seen</dt><dd>{{if $o.PasswordsSeen}}<span class="inl"><span class="pill warn">To do</span><span>Change {{range $i, $n := $o.PasswordsSeen}}{{if $i}}, {{end}}<a class="nm" href="/users/{{$n}}/password">{{$n}}</a>{{end}}</span></span>{{else}}<span class="inl"><span class="pill ok">Done</span><span class="muted">No service-account password left unchanged</span></span>{{end}}</dd>
+<dt>Tokens issued</dt><dd>{{if $o.TokensIssued}}<span class="inl"><span class="pill warn">To do</span><span>Replace the tokens of {{range $i, $n := $o.TokensIssued}}{{if $i}}, {{end}}<a class="nm" href="/users/{{$n}}/password">{{$n}}</a>{{end}}</span></span>{{else}}<span class="inl"><span class="pill ok">Done</span><span class="muted">None valid for service accounts</span></span>{{end}}</dd>
+<dt>Domains owned</dt><dd>{{if $d.Owns}}<span class="inl"><span class="pill warn">To do</span><span>Give {{range $i, $o := $d.Owns}}{{if $i}}, {{end}}<a class="nm" href="/domains/{{$o.ID}}/owners">{{$o.DisplayName}}</a>{{end}} a new owner</span></span>{{else}}<span class="inl"><span class="pill ok">Done</span><span class="muted">None</span></span>{{end}}</dd>
+<dt>Applications</dt><dd><span class="muted">End the sessions they already gave; Grant can't reach them</span></dd>
+</dl></section>{{end}}
+
+{{/* What the sync wrote to LDAP, read back from the directory. */}}
+{{define "ldap_section"}}{{$l := .L}}{{$u := .U}}<section class="ss">{{template "ssh" "In LDAP"}}<dl class="facts">
+{{if $l.Error}}<dt>Entry</dt><dd><span class="inl"><code class="wrap">{{$l.DN}}</code><span class="muted">{{$l.Error}}</span></span></dd>
+{{else if not $l.Found}}<dt>Entry</dt><dd>{{if eq $u.Status "retired"}}<span class="muted">Removed when retired</span>{{else}}<span class="inl"><span class="pill warn">Missing</span><span class="muted">The next sync writes it</span></span>{{end}}</dd>
+{{else}}<dt>Entry</dt><dd><span class="inl"><code class="wrap">{{$l.DN}}</code>{{if .Explorer}}<a class="button small ghost" href="/operations/ldap/explorer#{{$l.Panel}}">Open in Explorer</a>{{end}}</span></dd>
+{{if not .Offboarding}}<dt>Groups</dt><dd>{{if or $l.Missing $l.Extra}}<span class="inl"><span class="pill warn">{{if $l.Missing}}{{$l.Missing}} missing{{end}}{{if and $l.Missing $l.Extra}}, {{end}}{{if $l.Extra}}{{$l.Extra}} extra{{end}}</span><span class="muted">The next sync fixes it</span></span>{{else}}{{plural $l.Groups "group" "groups"}}<span class="muted"> · the same as in Grant</span>{{end}}</dd>{{end}}
+<dt>Last sync</dt><dd>{{if $l.LastSync}}{{$l.LastSync}}{{else}}<span class="muted">Not yet</span>{{end}}</dd>
+{{if and $l.LockAttribute (not .Offboarding)}}<dt>Directory sign-in</dt><dd>{{if $l.Locked}}<span class="inl"><span class="pill warn">Blocked</span><code>{{$l.LockAttribute}}: TRUE</code></span>{{else}}Allowed{{end}}</dd>{{end}}{{end}}
+</dl></section>{{end}}

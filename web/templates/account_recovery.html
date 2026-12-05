@@ -6,7 +6,7 @@
 <div class="field"><label for="username">Username</label><input id="username" name="username" autocomplete="username" maxlength="63" autocapitalize="none" spellcheck="false" required autofocus></div>
 <button type="submit" class="full">Send link</button></form>
 {{else if .Data.Limited}}<form class="panel stack" action="/reset-password/complete" method="post">{{template "csrf" .}}<input type="hidden" name="expected_policy_revision" value="{{.Data.Policy.Revision}}">
-<div><h1>Choose a new password</h1><p class="lead">Saving signs you out of Grant in every browser.</p></div>
+<div><h1>Choose a new password</h1><p class="lead">Saving signs you out in every browser.</p></div>
 {{if .Data.Message}}<p class="notice" role="status">{{.Data.Message}}</p>{{end}}
 <div class="field"><label for="new-password">New password</label><input id="new-password" type="password" name="new_password" autocomplete="new-password" required autofocus></div>
 <div class="field"><label for="confirmation">Type it again</label><input id="confirmation" type="password" name="confirmation" autocomplete="new-password" required></div>
@@ -15,10 +15,11 @@
 {{else if .Data.Proof}}<section class="panel"><h1>{{.Title}}</h1>
 {{if .Data.Message}}<p role="status">{{.Data.Message}}</p>{{end}}
 <p id="link-status" role="status" hidden></p>
+<div class="row" id="link-used" hidden><a class="button" href="/login">Sign in</a><a class="button secondary" href="/forgot-password">Forgot password</a></div>
 <div id="link-continue" class="stack"><p class="lead">Continue to choose a new password. Opening this page doesn't change your password.</p>
 <form action="/reset-password/prove" method="post">{{template "csrf" .}}<input id="reset-token" type="hidden" name="token" value=""><button type="submit" class="full">Continue</button></form></div>
 <noscript><p class="notice">Turn on JavaScript to continue from the link in your email.</p></noscript></section>
-{{else}}<section class="panel"><h1>{{.Title}}</h1>{{if .Data.Message}}<p role="status">{{.Data.Message}}</p>{{end}}</section>{{end}}
+{{else}}<section class="panel"><h1>{{.Title}}</h1>{{if .Data.Message}}<p role="status">{{.Data.Message}}</p>{{end}}{{with .Data.Hint}}<p class="hint">{{.}}</p>{{end}}</section>{{end}}
 {{if .Data.Done}}<a class="button full" href="{{.Data.SignInURL}}">Sign in</a>
 {{else if .Data.SignInOnly}}<a class="button full" href="{{.Data.SignInURL}}">Back to sign in</a>
 {{else}}<p class="row">{{if .Data.Retry}}<a href="/reset-password">Try again</a> · {{end}}<a href="{{.Data.SignInURL}}">Back to sign in</a>{{if or .Data.Result .Data.Proof}} · <a href="/forgot-password">Ask for a new link</a>{{end}}</p>{{end}}

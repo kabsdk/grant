@@ -3,6 +3,7 @@ package accounthttp
 import (
 	"context"
 	"errors"
+	"grant/internal/clock"
 	"html/template"
 	"io"
 	"mime"
@@ -55,6 +56,10 @@ type Commands interface {
 	Services(context.Context, p.Secret) (*p.ServiceCatalog, error)
 	RequestServiceRole(context.Context, p.Secret, p.ServiceRoleRequest) error
 	WithdrawServiceRequest(context.Context, p.Secret, p.ID, p.EmptyMutation) error
+	RequestNav(context.Context, p.Secret) (*p.RequestNav, error)
+	Requests(context.Context, p.Secret, p.RequestQuery) (*p.RequestList, error)
+	Request(context.Context, p.Secret, p.ID) (*p.RequestDetail, error)
+	DecideRequest(context.Context, p.Secret, p.ID, p.RequestDecision) (*p.DecisionOutcome, error)
 	CompleteRecovery(context.Context, p.Secret, p.PasswordCompletion) (*p.PasswordOperation, error)
 }
 
@@ -84,28 +89,55 @@ type page struct {
 	PasswordPolicy                                  p.PasswordPolicy
 	RecoveryURL                                     string
 	Services                                        []p.CatalogService
-	Requests                                        []p.CatalogRequest
+	Find                                            *findView
 	Access                                          []accessRow
+	// Nav is the menu's counts; Waits what the overview says waits for the
+	// person.
+	Nav   *p.RequestNav
+	Waits []waitRow
+	// Mine is Your requests, Approvals the requests the person decides, and
+	// Request one request under Section, requests or approvals.
+	Mine      *yourRequests
+	Approvals *approvalsView
+	Request   *requestView
+	Section   string
+	// Theme is the look the person chose for My account: light, dark or
+	// empty for the system's.
+	Theme string
 	// ResetBlockedBy explains, one line per group, why Forgot password is
 	// off for the person.
 	ResetBlockedBy []string
 }
 
-// accessRow is one role the person has or has asked for, on the account page.
+// accessRow is something the person has, on the overview: a role from
+// Services, until when, and whether they wait to keep it longer (Waiting is
+// that request's page) or may ask to (Keep is the ask form on Services); or
+// another role or group they hold, Technical its name. Through names what
+// gives a role they don't hold themselves; Until is then that one's last day.
 type accessRow struct {
-	Service, Role string
-	Pending       bool
+	Name, Technical, Service, Through, Until, In, Waiting, Keep string
+}
+
+// waitRow is something that waits for the person, on the overview.
+type waitRow struct {
+	Title, Hint, URL, Action string
+	Ghost                    bool
 }
 
 var formPage = template.Must(template.New("").ParseFS(web.Assets,
 	"templates/account_base.html", "templates/account_login.html", "templates/account.html", "templates/account_result.html", "templates/account_email.html", "templates/account_enrollment.html"))
 
 type accountPageFrame struct {
-	Title, Error         string
-	SelfService, IsAdmin bool
-	Actor                *accountActor
-	CSRF                 p.Secret
-	Data                 any
+	// Organization names the header's organization, if set.
+	Title, Error, Organization string
+	SelfService, IsAdmin       bool
+	Actor                      *accountActor
+	CSRF                       p.Secret
+	Data                       any
+	// Theme is the person's look for <html>; Nav and Area the menu's counts
+	// and the page it marks.
+	Theme, Area string
+	Nav         *p.RequestNav
 }
 type accountActor struct{ Username string }
 type accountLoginData struct {
@@ -115,7 +147,8 @@ type accountLoginData struct {
 }
 
 func render(w http.ResponseWriter, status int, data page) {
-	frame := accountPageFrame{Title: "My account", SelfService: true, CSRF: data.CSRF, Data: data}
+	data.Theme = themeOf(w)
+	frame := accountPageFrame{Title: "My account", Organization: organizationOf(w), SelfService: true, CSRF: data.CSRF, Data: data, Theme: data.Theme, Nav: data.Nav, Area: "home"}
 	name := "account"
 	if data.Login {
 		name, frame.Title, frame.Error = "login", "Sign in", data.Message
@@ -129,7 +162,13 @@ func render(w http.ResponseWriter, status int, data page) {
 		case "password":
 			frame.Title = "Change password"
 		case "services":
-			frame.Title = "Services"
+			frame.Title, frame.Area = "Services", "services"
+		case "requests":
+			frame.Title, frame.Area = "Your requests", "requests"
+		case "approvals":
+			frame.Title, frame.Area = "Approvals", "approvals"
+		case "request":
+			frame.Title, frame.Area = "Request", data.Section
 		}
 		frame.Actor = &accountActor{Username: data.Username}
 	}
@@ -158,6 +197,7 @@ var knownCodes = map[string]bool{
 	"origin_invalid": true, "csrf_invalid": true, "invalid_request": true, "proof_invalid_or_expired": true,
 	"state_changed": true, "operation_in_progress": true, "password_policy_rejected": true, "password_too_long": true,
 	"rate_limited": true, "not_found": true, "mode_disabled": true, "email_in_use": true, "temporarily_locked": true,
+	"directory_unavailable": true,
 }
 
 // typedUsername is what someone typed into a username field. Usernames are
@@ -192,7 +232,7 @@ func failure(err error) (int, string) {
 	case "fresh_authentication_required":
 		return 401, "Confirm your identity again to continue this change."
 	case "proof_invalid_or_expired":
-		return 400, "This verification link is invalid or expired. Sign in to the account that requested it, or request another email."
+		return 400, "This link no longer works. Sign in to the account that asked for it, or send another email."
 	case "authentication_required":
 		return 401, "Your session has expired. Sign in again."
 	case "csrf_invalid", "origin_invalid":
@@ -206,26 +246,42 @@ func failure(err error) (int, string) {
 	case "operation_in_progress":
 		return 409, "Another password change is still running. Wait a moment and try again."
 	case "email_in_use":
-		return 409, "This email address already belongs to another account. Use a different address, or ask your Grant administrator."
+		return 409, "This email address already belongs to another account. Use a different address, or ask your administrator."
 	case "invalid_request":
 		return 400, profileRules
 	case "rate_limited":
-		return 429, "Too many attempts. Wait a few minutes and try again."
+		return 429, "Too many attempts. " + tryAgain(err)
 	case "temporarily_locked":
 		// Unknown usernames lock the same way, so this reveals nothing
 		// about whether the account exists.
 		return 429, "Too many wrong passwords were tried for this username. Wait a while and try again, or use a browser you have signed in with before."
 	case "mode_disabled":
 		return 503, "This account feature is not available yet."
+	case "directory_unavailable":
+		return 503, "Sign-in isn't available right now: My account can't reach the directory. Try again in a few minutes."
 	default:
-		return 503, "Grant account is temporarily unavailable. Try again later."
+		return 503, "Your account is temporarily unavailable. Try again later."
 	}
+}
+
+// tryAgain says when a rate-limited request may be made again.
+func tryAgain(err error) string {
+	var safe *accounts.Error
+	if errors.As(err, &safe) && !safe.RetryAt.IsZero() {
+		return "Try again at " + clock.Clock(safe.RetryAt) + "."
+	}
+	return "Try again later."
 }
 
 // form accepts only one value for each declared field and only URL-encoded
 // bodies. Query parameters, multipart uploads and security-field additions
 // cannot turn into commands. No submitted password is rendered or logged.
 func form(w http.ResponseWriter, r *http.Request, names ...string) (url.Values, error) {
+	return formOf(w, r, names)
+}
+
+// formOf is form for a page whose form has one of several field sets.
+func formOf(w http.ResponseWriter, r *http.Request, sets ...[]string) (url.Values, error) {
 	if len(r.Header.Values("Content-Type")) != 1 || len(r.Header.Values("Content-Encoding")) != 0 {
 		return nil, errors.New("invalid form")
 	}
@@ -238,15 +294,22 @@ func form(w http.ResponseWriter, r *http.Request, names ...string) (url.Values, 
 		return nil, errors.New("invalid form")
 	}
 	values, err := url.ParseQuery(string(data))
-	if err != nil || len(values) != len(names) {
+	if err != nil {
 		return nil, errors.New("invalid form")
 	}
-	for _, name := range names {
-		if len(values[name]) != 1 || !utf8.ValidString(values.Get(name)) {
-			return nil, errors.New("invalid form")
+next:
+	for _, names := range sets {
+		if len(values) != len(names) {
+			continue
 		}
+		for _, name := range names {
+			if len(values[name]) != 1 || !utf8.ValidString(values.Get(name)) {
+				continue next
+			}
+		}
+		return values, nil
 	}
-	return values, nil
+	return nil, errors.New("invalid form")
 }
 
 // validDTO lets a page report a form mistake before calling a command. The
@@ -257,6 +320,9 @@ func (h *Handler) browserContext(r *http.Request, token p.Secret) p.BrowserConte
 	address := p.ClientIP(ip.String())
 	return p.BrowserContext{Origin: h.config.Origin, CSRFToken: token, ClientIP: &address}
 }
+
+// administratorNote answers someone who signs in as administrator here.
+const administratorNote = "administrator signs in to Management, with Recovery sign in, not here."
 
 func (h *Handler) loginPage(w http.ResponseWriter, r *http.Request, backend Commands, status int, message, username string) {
 	var data *p.Context
@@ -338,19 +404,23 @@ func (h *Handler) accountPage(w http.ResponseWriter, r *http.Request, backend Co
 	if r.URL.Path == "/email/confirm" && (p.Pending == nil || p.Pending.Purpose != "email_change") {
 		p.View = ""
 	}
-	// The account page lists what the person has, or has asked for, in Services.
+	if p.Nav, err = backend.RequestNav(r.Context(), token); err != nil {
+		h.accountError(w, r, err)
+		return
+	}
+	// The overview lists what waits for the person and what they have from
+	// Services.
+	var mine *requestList
 	if p.View == "" {
 		catalog, err := backend.Services(r.Context(), token)
 		if err != nil {
 			h.accountError(w, r, err)
 			return
 		}
-		for _, service := range catalog.Services {
-			for _, role := range service.Roles {
-				if role.State == "held" || role.State == "pending" {
-					p.Access = append(p.Access, accessRow{Service: service.DisplayName, Role: role.DisplayName, Pending: role.State == "pending"})
-				}
-			}
+		p.Access = accessRows(catalog)
+		if mine, err = backend.Requests(r.Context(), token, pendingRequests); err != nil {
+			h.accountError(w, r, err)
+			return
 		}
 	}
 	if p.Pending != nil && p.Pending.Purpose == "current_email_verification" {
@@ -371,6 +441,9 @@ func (h *Handler) accountPage(w http.ResponseWriter, r *http.Request, backend Co
 	}
 	if entered != nil {
 		p.DisplayName, p.Surname, p.Revision = entered.DisplayName, entered.Surname, entered.ExpectedRevision
+	}
+	if p.View == "" {
+		p.Waits = p.waits(mine)
 	}
 	render(w, status, p)
 }
@@ -399,6 +472,10 @@ func (h *Handler) browser(w http.ResponseWriter, r *http.Request, backend Comman
 			return
 		}
 	}
+	if _, _, _, ok := requestRoute(r.URL.Path); ok {
+		h.request(w, r, backend)
+		return
+	}
 	switch r.URL.Path {
 	case "/forgot-password", "/reset-password", "/reset-password/status", "/reset-password/prove", "/reset-password/complete", "/reset-password/confirmation.js":
 		h.recovery(w, r, backend)
@@ -406,8 +483,17 @@ func (h *Handler) browser(w http.ResponseWriter, r *http.Request, backend Comman
 	case "/enroll", "/enroll/prove", "/enroll/complete", "/enroll/confirmation.js":
 		h.enrollment(w, r, backend)
 		return
-	case "/account/services", "/account/services/request", "/account/services/withdraw":
+	case "/account/services", "/account/services/request":
 		h.services(w, r, backend)
+		return
+	case "/account/requests":
+		h.yourRequestsPage(w, r, backend)
+		return
+	case "/account/approvals", "/account/decided":
+		h.approvalsPage(w, r, backend)
+		return
+	case "/account/theme":
+		h.setTheme(w, r, backend)
 		return
 	case "/account/password":
 		if r.Method == "GET" {
@@ -476,7 +562,7 @@ func (h *Handler) browser(w http.ResponseWriter, r *http.Request, backend Comman
 		if err != nil {
 			status, msg := failure(err)
 			if category(err) == "authentication_failed" && strings.EqualFold(strings.TrimSpace(values.Get("username")), "administrator") {
-				msg = "The administrator recovery account does not sign in here."
+				msg = administratorNote
 			}
 			h.loginPage(w, r, backend, status, msg, values.Get("username"))
 			return
@@ -564,7 +650,7 @@ func (h *Handler) browser(w http.ResponseWriter, r *http.Request, backend Comman
 			http.Error(w, "Unavailable.", http.StatusServiceUnavailable)
 			return
 		}
-		Redirect(w, r, "/account")
+		h.accountPage(w, r, backend, issued.Token, 200, "You stay signed in until "+signedInUntil(issued.ExpiresAt)+".", nil, false)
 	default:
 		http.Error(w, "This account feature is not available yet.", http.StatusServiceUnavailable)
 	}

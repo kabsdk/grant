@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"grant/internal/application"
 	"grant/internal/ldapreconcile"
@@ -19,13 +20,16 @@ func TestHomeAndSecurityHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Home shows the viewer's own requests, so it needs someone signed in.
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status=%d", rr.Code)
+	if rr.Code != http.StatusSeeOther || !strings.HasPrefix(rr.Header().Get("Location"), "/login") {
+		t.Fatalf("home without a session: status=%d location=%q", rr.Code, rr.Header().Get("Location"))
 	}
-	if !strings.Contains(rr.Body.String(), "Domains") || !strings.Contains(rr.Body.String(), "Approvals") {
-		t.Fatal("missing home page")
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/login", nil))
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Sign in") {
+		t.Fatalf("sign-in page: status=%d", rr.Code)
 	}
 	if rr.Header().Get("Content-Security-Policy") == "" {
 		t.Fatal("missing CSP")
@@ -72,7 +76,7 @@ func TestLDAPExplorerRendersReadOnlySnapshot(t *testing.T) {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 	}
 	for _, want := range []string{
-		"LDAP explorer", "Directory tree", `role="tree"`, "dc=example", "ou=groups", "g_readers",
+		"Directory explorer", "Directory entries", `role="tree"`, "dc=example", "ou=groups", "g_readers",
 		"cn=g_readers,ou=groups,dc=example", "uid=alice,ou=people,dc=example", "Read-only",
 		`src="/static/ldap_explorer.js"`,
 	} {
@@ -154,6 +158,39 @@ func TestCreateFormOffersPasswordLinkOnlyWhenMailWorks(t *testing.T) {
 	} {
 		if strings.Contains(form(data), "send_password_link") {
 			t.Fatal("checkbox offered:", name)
+		}
+	}
+}
+
+func TestSyncChangesSaysWhatChanged(t *testing.T) {
+	for _, tc := range []struct {
+		counts application.LDAPReconciliationCounts
+		want   string
+	}{
+		{application.LDAPReconciliationCounts{DesiredGroups: 4, ObservedGroups: 4}, ""},
+		{application.LDAPReconciliationCounts{UsersCreated: 1}, "1 user added"},
+		{application.LDAPReconciliationCounts{UsersCreated: 2, GroupsCreated: 1, MembershipsAdded: 3}, "2 users, 1 group and 3 memberships added"},
+		{application.LDAPReconciliationCounts{GroupsUpdated: 1, MembershipsRemoved: 2, PasswordsWritten: 1},
+			"1 group changed; 2 memberships removed; 1 service password written"},
+	} {
+		if got := syncChanges(tc.counts); got != tc.want {
+			t.Errorf("syncChanges(%+v) = %q, want %q", tc.counts, got, tc.want)
+		}
+	}
+}
+
+func TestSpanDropsZeroParts(t *testing.T) {
+	for d, want := range map[time.Duration]string{10 * time.Second: "10s", 5 * time.Minute: "5m", 90 * time.Minute: "1h30m", 2 * time.Hour: "2h", 0: "0s"} {
+		if got := span(d); got != want {
+			t.Errorf("span(%v) = %q, want %q", d, got, want)
+		}
+	}
+}
+
+func TestPrefixedAddsThePrefixOnce(t *testing.T) {
+	for name, want := range map[string]string{"grafana_admin": "g_grafana_admin", "g_grafana_admin": "g_grafana_admin", " ops ": "g_ops"} {
+		if got := prefixed("g_", name); got != want {
+			t.Errorf("prefixed(g_, %q) = %q, want %q", name, got, want)
 		}
 	}
 }

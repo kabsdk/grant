@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"time"
 
 	"grant/internal/application"
 )
@@ -9,19 +10,33 @@ import (
 // accessRequestCreateBody asks for a group or role for subject, or for the
 // requester when subject is empty. Anyone may ask on anyone's behalf.
 type accessRequestCreateBody struct {
-	Type    string      `json:"type"`
-	Subject string      `json:"subject,omitempty"`
-	Target  targetInput `json:"target"`
-	Reason  string      `json:"reason"`
+	Type     string      `json:"type"`
+	Subject  string      `json:"subject,omitempty"`
+	Target   targetInput `json:"target"`
+	Reason   string      `json:"reason"`
+	Duration string      `json:"duration,omitempty"`
 }
 
+// accessRequestJSON adds what it gives if approved now, the service it was
+// asked through, and the last day its approval gave.
 type accessRequestJSON struct {
 	Type string `json:"type"`
 	application.AccessRequest
+	Gives   string  `json:"gives"`
+	Service *string `json:"service"`
+	EndsOn  *string `json:"ends_on"`
 }
 
 func accessRequestOut(request application.AccessRequest) accessRequestJSON {
-	return accessRequestJSON{Type: "access_request", AccessRequest: request}
+	out := accessRequestJSON{Type: "access_request", AccessRequest: request, Gives: request.Gives}
+	if request.Service != "" {
+		out.Service = &request.Service
+	}
+	if request.EndsOn != nil {
+		end := request.EndsOn.Format(time.DateOnly)
+		out.EndsOn = &end
+	}
+	return out
 }
 
 // listAccessRequests lists the requests the caller may see; with
@@ -76,7 +91,7 @@ func (a *API) createAccessRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	request, _, err := a.app.CreateAccessRequest(r.Context(), application.CreateAccessRequest{
 		RequesterUserID: actor.UserID, SubjectUsername: body.Subject,
-		TargetType: body.Target.Type, TargetName: body.Target.Name, Reason: body.Reason,
+		TargetType: body.Target.Type, TargetName: body.Target.Name, Reason: body.Reason, Duration: body.Duration,
 		IdempotencyKey: key, RequestHash: requestHash(body),
 	})
 	if err != nil {
@@ -117,6 +132,7 @@ type accessDecisionBody struct {
 	Type     string `json:"type"`
 	Decision string `json:"decision"`
 	Reason   string `json:"reason"`
+	Duration string `json:"duration,omitempty"`
 }
 
 func (a *API) decideAccessRequest(w http.ResponseWriter, r *http.Request) {
@@ -134,7 +150,7 @@ func (a *API) decideAccessRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	request, _, err := a.app.DecideAccessRequest(r.Context(), application.DecideAccessRequest{
 		RequestID: r.PathValue("request_id"), ApproverUserID: actor.UserID,
-		Decision: body.Decision, Reason: body.Reason,
+		Decision: body.Decision, Reason: body.Reason, Duration: body.Duration,
 	})
 	if err != nil {
 		a.writeError(w, r, err)

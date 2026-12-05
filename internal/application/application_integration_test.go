@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -25,6 +26,7 @@ import (
 	grantpostgres "grant/internal/postgres"
 	"grant/internal/testenv"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -88,6 +90,8 @@ func (v *recordingLDAPPasswordVerifier) VerifyPassword(_ context.Context, userna
 type fakeOIDCIdentityProvider struct {
 	identities map[string]application.OIDCIdentity
 	state      string
+	// fresh is whether the last attempt asked for a fresh sign-in.
+	fresh bool
 }
 
 func sha256Bytes(value string) []byte {
@@ -95,16 +99,17 @@ func sha256Bytes(value string) []byte {
 	return digest[:]
 }
 
-func (p *fakeOIDCIdentityProvider) AuthorizationURL(state, _, _ string) (string, error) {
-	p.state = state
+func (p *fakeOIDCIdentityProvider) AuthorizationURL(state, _, _ string, fresh bool) (string, error) {
+	p.state, p.fresh = state, fresh
 	return "https://identity.example.test/authorize?state=" + url.QueryEscape(state), nil
 }
 
-func (p *fakeOIDCIdentityProvider) ExchangeAndVerify(_ context.Context, code, _, _ string, _ time.Time) (application.OIDCIdentity, error) {
+func (p *fakeOIDCIdentityProvider) ExchangeAndVerify(_ context.Context, code, _, _ string, _ time.Time, fresh bool) (application.OIDCIdentity, error) {
 	identity, ok := p.identities[code]
 	if !ok {
 		return application.OIDCIdentity{}, errors.New("invalid authorization code")
 	}
+	identity.Fresh = identity.Fresh || fresh
 	return identity, nil
 }
 
@@ -124,6 +129,7 @@ func setup(t *testing.T) *fixture {
 		INSERT INTO domains(parent_id,name,path,display_name,description,builtin)
 		VALUES('00000000-0000-7000-8000-000000000000','ldap','ldap','LDAP','Built in. Who may read the directory.',true);
 		UPDATE posix_id_counters SET last_value=0;
+		UPDATE person_password_policy SET require_special=true WHERE NOT require_special;
 		INSERT INTO groups(name,display_name,description,gid_number,builtin,requestable) VALUES('g_iam_user','IAM users','',2000,true,false);
 		INSERT INTO groups(name,domain_id,display_name,description,gid_number,protected,requestable,direct_add)
 		SELECT 'g_ldap_reader',id,'LDAP readers','Read users and groups in the directory, never passwords.',2001,true,false,true
@@ -703,7 +709,7 @@ func TestDetailQueriesAndPages(t *testing.T) {
 	if err := f.app.ConfigureSignIn(ctx, application.SignInLDAP, fakeLDAPPasswordVerifier{"alice": "correctly-long-test-password"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	session, err := f.app.LoginLDAP(ctx, "alice", "correctly-long-test-password")
+	session, err := f.app.SignIn(ctx, application.PasswordAttempt{Username: "alice", Password: "correctly-long-test-password"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -713,13 +719,15 @@ func TestDetailQueriesAndPages(t *testing.T) {
 	}
 	cookie := &http.Cookie{Name: "grant_session", Value: session.Token, Path: "/"}
 	for path, want := range map[string][]string{
-		"/users/" + u:                            {"g_one", "r_one", "Everyone also has"},
-		"/groups/" + g:                           {"Members", "Includes", "Given by", "g_giver", "r_one", "Request"},
-		"/roles/" + r:                            {"Members", "g_one"},
-		"/groups/" + groupID(t, f, "g_iam_user"): {"Everyone's group"},
-		"/domains":                               {"/ (root)"},
-		"/users/" + u + "/effective-roles":       {"r_one", "r_iam_user"},
-		"/users/" + u + "/effective-groups":      {"g_one", "g_iam_user"},
+		"/users/" + u:              {"2 roles and groups"},
+		"/groups/" + g:             {"Members", "What it gives", "Given by", "Request"},
+		"/groups/" + g + "/access": {"g_giver", "r_one"},
+		"/roles/" + r:              {"Members"},
+		"/roles/" + r + "/access":  {"g_one"},
+		"/groups/" + groupID(t, f, "g_iam_user") + "/members": {"Everyone has it"},
+		"/domains":                           {"Root"},
+		"/users/" + u + "/access":            {"g_one", "r_one", "r_iam_user"},
+		"/users/" + u + "/access?view=every": {"g_one", "g_iam_user"},
 	} {
 		response := uiCall(t, handler, http.MethodGet, path, nil, cookie)
 		for _, text := range want {
@@ -1052,7 +1060,6 @@ func TestRESTDomainsOwnersAndDelegations(t *testing.T) {
 	handler := authenticatedAPI(t, f)
 	f.user("alice")
 	f.user("bob")
-	f.role("r_onboarding")
 	patch := map[string]string{"Content-Type": "application/merge-patch+json"}
 
 	created := apiCall(t, handler, http.MethodPost, "/api/v1/domains", map[string]any{
@@ -1060,6 +1067,10 @@ func TestRESTDomainsOwnersAndDelegations(t *testing.T) {
 	}, map[string]string{"Idempotency-Key": "create-infra"})
 	if created.Code != http.StatusCreated || created.Header().Get("Location") != "/api/v1/domains/infra" {
 		t.Fatalf("create domain: status=%d body=%s", created.Code, created.Body.String())
+	}
+	// A delegation's role comes from its domain.
+	if _, err := f.app.CreateRole(context.Background(), application.CreateRole{Name: "r_onboarding", Domain: "infra", DisplayName: "Onboarding"}); err != nil {
+		t.Fatal(err)
 	}
 	sub := apiCall(t, handler, http.MethodPost, "/api/v1/domains", map[string]any{
 		"type": "domain", "parent": "infra", "name": "registry", "display_name": "Registry",
@@ -1236,7 +1247,11 @@ func TestApprovalsRequiredAndRejection(t *testing.T) {
 		t.Fatalf("approvals required = %d", request.ApprovalsRequired)
 	}
 	decide := func(requestID, approverID, decision string) (application.AccessRequest, error) {
-		value, _, err := f.app.DecideAccessRequest(ctx, application.DecideAccessRequest{RequestID: requestID, ApproverUserID: approverID, Decision: decision})
+		reason := ""
+		if decision == "reject" {
+			reason = "Not needed."
+		}
+		value, _, err := f.app.DecideAccessRequest(ctx, application.DecideAccessRequest{RequestID: requestID, ApproverUserID: approverID, Decision: decision, Reason: reason})
 		return value, err
 	}
 	if value, err := decide(request.ID, adminID, "approve"); err != nil || value.Status != "pending" || value.Approvals != 1 {
@@ -1494,10 +1509,10 @@ func TestBuiltinPasswordSessionAndUIAuthorization(t *testing.T) {
 	if err := f.app.ConfigureAdministratorPassword(ctx, adminPassword, application.DefaultBuiltinPasswordPolicy()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.app.LoginBuiltin(ctx, application.BreakGlassUsername, "incorrectly-long-password"); !application.IsKind(err, application.KindUnauthorized) {
+	if _, err := f.app.SignInBreakGlass(ctx, application.PasswordAttempt{Username: application.BreakGlassUsername, Password: "incorrectly-long-password"}); !application.IsKind(err, application.KindUnauthorized) {
 		t.Fatalf("invalid login: %v", err)
 	}
-	session, err := f.app.LoginBuiltin(ctx, application.BreakGlassUsername, adminPassword)
+	session, err := f.app.SignInBreakGlass(ctx, application.PasswordAttempt{Username: application.BreakGlassUsername, Password: adminPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1527,7 +1542,7 @@ func TestBuiltinPasswordSessionAndUIAuthorization(t *testing.T) {
 	adminCookie := &http.Cookie{Name: "grant_session", Value: session.Token, Path: "/"}
 	domains := uiCall(t, handler, http.MethodGet, "/domains", nil, adminCookie)
 	if domains.Code != http.StatusOK || !bytes.Contains(domains.Body.Bytes(), []byte("Create domain")) ||
-		!bytes.Contains(domains.Body.Bytes(), []byte(`/operations/ldap/explorer`)) || !bytes.Contains(domains.Body.Bytes(), []byte("root owner")) {
+		!bytes.Contains(domains.Body.Bytes(), []byte(`/operations/ldap/explorer`)) || !bytes.Contains(domains.Body.Bytes(), []byte("Root owner")) {
 		t.Fatalf("administrator domain page: status=%d body=%s", domains.Code, domains.Body.String())
 	}
 	if bytes.Contains(domains.Body.Bytes(), []byte(`href="/policies"`)) {
@@ -1536,8 +1551,12 @@ func TestBuiltinPasswordSessionAndUIAuthorization(t *testing.T) {
 	if err := f.app.ConfigureLDAPReconciler(ctx, 5*time.Minute, "ldaps://directory.example", "ou=groups,dc=example"); err != nil {
 		t.Fatal(err)
 	}
+	if activity := uiCall(t, handler, http.MethodGet, "/activity?when=today&kind=catalog", nil, adminCookie); activity.Code != http.StatusOK ||
+		!strings.Contains(activity.Body.String(), `<option value="catalog" selected>Groups, roles and domains (`) {
+		t.Fatalf("administrator Activity: status=%d body=%s", activity.Code, activity.Body.String())
+	}
 	ldapStatus := uiCall(t, handler, http.MethodGet, "/operations/ldap", nil, adminCookie)
-	if ldapStatus.Code != http.StatusOK || !bytes.Contains(ldapStatus.Body.Bytes(), []byte("LDAP sync status")) {
+	if ldapStatus.Code != http.StatusOK || !bytes.Contains(ldapStatus.Body.Bytes(), []byte("Recent runs")) {
 		t.Fatalf("administrator LDAP status: status=%d body=%s", ldapStatus.Code, ldapStatus.Body.String())
 	}
 
@@ -1545,18 +1564,18 @@ func TestBuiltinPasswordSessionAndUIAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.app.LoginBuiltin(ctx, "ordinary", adminPassword); !application.IsKind(err, application.KindUnauthorized) {
+	if _, err := f.app.SignInBreakGlass(ctx, application.PasswordAttempt{Username: "ordinary", Password: adminPassword}); !application.IsKind(err, application.KindUnauthorized) {
 		t.Fatalf("ordinary built-in login: %v", err)
 	}
 	if err := f.app.ConfigureSignIn(ctx, application.SignInLDAP, fakeLDAPPasswordVerifier{"ordinary": "correctly-long-user-password"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	ordinarySession, err := f.app.LoginLDAP(ctx, "ordinary", "correctly-long-user-password")
+	ordinarySession, err := f.app.SignIn(ctx, application.PasswordAttempt{Username: "ordinary", Password: "correctly-long-user-password"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ordinaryCookie := &http.Cookie{Name: "grant_session", Value: ordinarySession.Token, Path: "/"}
-	for _, path := range []string{"/domains/new", "/groups/new", "/operations/ldap", "/operations/ldap/explorer"} {
+	for _, path := range []string{"/domains/new", "/groups/new", "/operations/ldap", "/operations/ldap/explorer", "/activity"} {
 		if forbidden := uiCall(t, handler, http.MethodGet, path, nil, ordinaryCookie); forbidden.Code != http.StatusForbidden {
 			t.Fatalf("ordinary GET %s: status=%d body=%s", path, forbidden.Code, forbidden.Body.String())
 		}
@@ -1606,13 +1625,13 @@ func TestLDAPSignInEligibilityLockoutAndMethodSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := f.app.LoginLDAP(ctx, "ldap_alice", ""); !application.IsKind(err, application.KindUnauthorized) || len(verifier.calls) != 0 {
+	if _, err := f.app.SignIn(ctx, application.PasswordAttempt{Username: "ldap_alice", Password: ""}); !application.IsKind(err, application.KindUnauthorized) || len(verifier.calls) != 0 {
 		t.Fatalf("empty password: calls=%v err=%v", verifier.calls, err)
 	}
 	for username, password := range map[string]string{
 		"unknown": "unknown password", "ldap_disabled": "disabled password", "ldap_service": "service password",
 	} {
-		if _, err := f.app.LoginLDAP(ctx, username, password); !application.IsKind(err, application.KindUnauthorized) {
+		if _, err := f.app.SignIn(ctx, application.PasswordAttempt{Username: username, Password: password}); !application.IsKind(err, application.KindUnauthorized) {
 			t.Fatalf("ineligible %s: %v", username, err)
 		}
 	}
@@ -1620,7 +1639,7 @@ func TestLDAPSignInEligibilityLockoutAndMethodSwitch(t *testing.T) {
 		t.Fatalf("ineligible users did not all perform an LDAP round trip: %v", verifier.calls)
 	}
 
-	session, err := f.app.LoginLDAP(ctx, "ldap_alice", "alice password")
+	session, err := f.app.SignIn(ctx, application.PasswordAttempt{Username: "ldap_alice", Password: "alice password"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1634,18 +1653,18 @@ func TestLDAPSignInEligibilityLockoutAndMethodSwitch(t *testing.T) {
 
 	beforeLock := len(verifier.calls)
 	for range 5 {
-		if _, err := f.app.LoginLDAP(ctx, "locked", "wrong password"); !application.IsKind(err, application.KindUnauthorized) {
+		if _, err := f.app.SignIn(ctx, application.PasswordAttempt{Username: "locked", Password: "wrong password"}); !application.IsKind(err, application.KindUnauthorized) {
 			t.Fatalf("wrong password: %v", err)
 		}
 	}
-	if _, err := f.app.LoginLDAP(ctx, "locked", "right password"); !application.IsKind(err, application.KindUnauthorized) {
+	if _, err := f.app.SignIn(ctx, application.PasswordAttempt{Username: "locked", Password: "right password"}); !lockedOut(err) {
 		t.Fatalf("locked login: %v", err)
 	}
 	if got := len(verifier.calls) - beforeLock; got != 5 {
 		t.Fatalf("locked attempt contacted LDAP: calls=%d, want 5", got)
 	}
 
-	adminSession, err := f.app.LoginBreakGlass(ctx, application.BreakGlassUsername, "admin recovery password")
+	adminSession, err := f.app.SignInBreakGlass(ctx, application.PasswordAttempt{Username: application.BreakGlassUsername, Password: "admin recovery password"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1840,7 +1859,6 @@ func TestUILoginOwnersDelegationsRequestsAndRetirement(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.user("alice")
-	f.role("r_onboarding")
 	handler, err := httpui.New(f.app, httpui.Config{SecureCookies: false, SignInMethod: application.SignInLDAP})
 	if err != nil {
 		t.Fatal(err)
@@ -1866,9 +1884,9 @@ func TestUILoginOwnersDelegationsRequestsAndRetirement(t *testing.T) {
 		return formValue(t, uiCall(t, handler, http.MethodGet, path, nil, admin).Body.String(), "csrf_token")
 	}
 
-	// Names are typed in full; no prefix is added.
+	// The form shows the g_ prefix; a name typed with it isn't doubled.
 	groupForm := uiCall(t, handler, http.MethodGet, "/groups/new", nil, admin)
-	if groupForm.Code != http.StatusOK || !bytes.Contains(groupForm.Body.Bytes(), []byte(`placeholder="g_kubernetes_reader"`)) || bytes.Contains(groupForm.Body.Bytes(), []byte("name_suffix")) {
+	if groupForm.Code != http.StatusOK || !bytes.Contains(groupForm.Body.Bytes(), []byte(`<span>g_</span><input id="name" name="name"`)) {
 		t.Fatalf("group form: status=%d body=%s", groupForm.Code, groupForm.Body.String())
 	}
 	created := uiCall(t, handler, http.MethodPost, "/domains/new", url.Values{
@@ -1879,10 +1897,17 @@ func TestUILoginOwnersDelegationsRequestsAndRetirement(t *testing.T) {
 	}
 	domainPage := created.Header().Get("Location")
 	page := uiCall(t, handler, http.MethodGet, domainPage, nil, admin)
-	for _, want := range []string{"alice", "Add owner", "Add delegation", "Retire…"} {
+	for _, want := range []string{"alice", "Add owner", "Retire…"} {
 		if !strings.Contains(page.Body.String(), want) {
 			t.Fatalf("domain page is missing %q: %s", want, page.Body.String())
 		}
+	}
+	if page := uiCall(t, handler, http.MethodGet, domainPage+"/delegations", nil, admin); !strings.Contains(page.Body.String(), "Add delegation") {
+		t.Fatalf("delegations tab has no add: %s", page.Body.String())
+	}
+	// A delegation's role comes from its domain.
+	if _, err := f.app.CreateRole(ctx, application.CreateRole{Name: "r_onboarding", Domain: "infra", DisplayName: "Onboarding"}); err != nil {
+		t.Fatal(err)
 	}
 	delegated := uiCall(t, handler, http.MethodPost, domainPage+"/delegations/new", url.Values{
 		"csrf_token": {csrf(domainPage + "/delegations/new")}, "idempotency_key": {formValue(t, uiCall(t, handler, http.MethodGet, domainPage+"/delegations/new", nil, admin).Body.String(), "idempotency_key")},
@@ -1891,7 +1916,7 @@ func TestUILoginOwnersDelegationsRequestsAndRetirement(t *testing.T) {
 	if delegated.Code != http.StatusSeeOther {
 		t.Fatalf("delegate: status=%d body=%s", delegated.Code, delegated.Body.String())
 	}
-	if page := uiCall(t, handler, http.MethodGet, domainPage, nil, admin); !strings.Contains(page.Body.String(), "Add and remove members; Approve and reject requests") {
+	if page := uiCall(t, handler, http.MethodGet, domainPage+"/delegations", nil, admin); !strings.Contains(page.Body.String(), "<div>Add and remove members</div><div>Approve and reject requests</div>") {
 		t.Fatalf("domain page lacks the delegation: %s", page.Body.String())
 	}
 	group := uiCall(t, handler, http.MethodPost, "/groups/new", url.Values{
@@ -1908,7 +1933,10 @@ func TestUILoginOwnersDelegationsRequestsAndRetirement(t *testing.T) {
 	if edited.Code != http.StatusSeeOther {
 		t.Fatalf("edit group settings: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	if page := uiCall(t, handler, http.MethodGet, groupPage, nil, admin); !strings.Contains(page.Body.String(), "Members only come through approved requests") {
+	if groupPage != "/groups/g_ui_access" {
+		t.Fatalf("created group page: %q", groupPage)
+	}
+	if page := uiCall(t, handler, http.MethodGet, groupPage+"/members", nil, admin); !strings.Contains(page.Body.String(), "Members only come through approved requests") {
 		t.Fatalf("group page lacks its request settings: %s", page.Body.String())
 	}
 
@@ -1939,29 +1967,29 @@ func TestUILoginOwnersDelegationsRequestsAndRetirement(t *testing.T) {
 	if limited.Code != http.StatusSeeOther {
 		t.Fatalf("a limited delegation: %d %s", limited.Code, limited.Body.String())
 	}
-	if page := uiCall(t, handler, http.MethodGet, domainPage, nil, admin).Body.String(); !strings.Contains(page, "<code>g_ui_access</code>") || strings.Contains(page, "Create subdomains") {
+	if page := uiCall(t, handler, http.MethodGet, domainPage+"/delegations", nil, admin).Body.String(); !strings.Contains(page, `href="/groups/g_ui_access">g_ui_access</a>`) || strings.Contains(page, "Create subdomains") {
 		t.Fatalf("domain page lacks the limited delegation: %s", page)
 	}
 
-	ordinarySession, err := f.app.LoginLDAP(ctx, "ordinary", "correctly-long-ui-user-password")
+	ordinarySession, err := f.app.SignIn(ctx, application.PasswordAttempt{Username: "ordinary", Password: "correctly-long-ui-user-password"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ordinary := &http.Cookie{Name: "grant_session", Value: ordinarySession.Token, Path: "/"}
-	requestPage := uiCall(t, handler, http.MethodGet, "/requests/new?type=group&name=g_ui_access", nil, ordinary)
+	requestPage := uiCall(t, handler, http.MethodGet, "/requests/new?target=g_ui_access", nil, ordinary)
 	if !strings.Contains(requestPage.Body.String(), `value="g_ui_access"`) {
 		t.Fatalf("request form is not filled in: %s", requestPage.Body.String())
 	}
 	createRequest := uiCall(t, handler, http.MethodPost, "/requests/new", url.Values{
 		"csrf_token":      {formValue(t, requestPage.Body.String(), "csrf_token")},
 		"idempotency_key": {formValue(t, requestPage.Body.String(), "idempotency_key")},
-		"subject":         {"ordinary"}, "target_type": {"group"}, "target_name": {"g_ui_access"}, "reason": {"UI workflow"},
+		"subject":         {"ordinary"}, "target": {"g_ui_access"}, "reason": {"UI workflow"},
 	}, ordinary)
 	requestLocation := createRequest.Header().Get("Location")
 	if createRequest.Code != http.StatusSeeOther || !strings.HasPrefix(requestLocation, "/requests/") {
 		t.Fatalf("create request: status=%d body=%s", createRequest.Code, createRequest.Body.String())
 	}
-	approvals := uiCall(t, handler, http.MethodGet, "/approvals", nil, admin)
+	approvals := uiCall(t, handler, http.MethodGet, "/requests?view=waiting", nil, admin)
 	if !strings.Contains(approvals.Body.String(), strings.TrimPrefix(requestLocation, "/requests/")) {
 		t.Fatalf("approval inbox: %s", approvals.Body.String())
 	}
@@ -1989,7 +2017,10 @@ func TestUILoginOwnersDelegationsRequestsAndRetirement(t *testing.T) {
 	if page := uiCall(t, handler, http.MethodGet, groupPage, nil, admin); !strings.Contains(page.Body.String(), "Restore") {
 		t.Fatalf("retired group page has no restore: %s", page.Body.String())
 	}
-	// The retired group no longer counts as inside the domain.
+	// The retired group and role no longer count as inside the domain.
+	if err := f.setStatus("role", roleID(t, f, "r_onboarding"), "retired"); err != nil {
+		t.Fatal(err)
+	}
 	domainConfirm := uiCall(t, handler, http.MethodGet, domainPage+"/status", nil, admin)
 	if domainConfirm.Code != http.StatusOK || !strings.Contains(domainConfirm.Body.String(), "Nobody loses anything") ||
 		strings.Contains(domainConfirm.Body.String(), "Also retire everything inside") {
@@ -2090,7 +2121,7 @@ func TestEntityHistoryIndexesBothSidesAndIsLimitedToThoseWhoMayAct(t *testing.T)
 		t.Fatalf("break-glass history: %s err=%v", historySummaries(root.Values), err)
 	}
 
-	session, err := audited.LoginBuiltin(ctx, admin.Username, "correctly-long-history-password")
+	session, err := audited.SignInBreakGlass(ctx, application.PasswordAttempt{Username: admin.Username, Password: "correctly-long-history-password"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2098,8 +2129,8 @@ func TestEntityHistoryIndexesBothSidesAndIsLimitedToThoseWhoMayAct(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	page := uiCall(t, ui, http.MethodGet, "/roles/"+role.ID, nil, &http.Cookie{Name: "grant_session", Value: session.Token, Path: "/"})
-	if page.Code != http.StatusOK || !bytes.Contains(page.Body.Bytes(), []byte("Removed grant: users assigned r_history no longer receive g_history.")) {
+	page := uiCall(t, ui, http.MethodGet, "/roles/"+role.ID+"/history", nil, &http.Cookie{Name: "grant_session", Value: session.Token, Path: "/"})
+	if page.Code != http.StatusOK || !strings.Contains(pageText(page.Body.String()), "Removed grant: users assigned r_history no longer receive g_history.") {
 		t.Fatalf("role history UI: status=%d body=%s", page.Code, page.Body.String())
 	}
 	api := httpapi.New(audited)
@@ -2661,4 +2692,113 @@ func contains(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// pageText is a page without its markup, for checking sentences that link names.
+func pageText(page string) string {
+	return regexp.MustCompile(`<[^>]*>`).ReplaceAllString(page, "")
+}
+
+// Management's single sign-on, too, links to someone who administers
+// something only after a root owner allows it, and only once.
+func TestOIDCLinksAdministratorsOnlyWhenAllowed(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	admin := as(bootstrapApprover(t, f))
+	owner := f.user("chat_owner")
+	if _, err := f.app.CreateDomain(admin, application.CreateDomain{Name: "chat", DisplayName: "Chat", Owners: []string{"chat_owner"}}); err != nil {
+		t.Fatal(err)
+	}
+	provider := &fakeOIDCIdentityProvider{identities: map[string]application.OIDCIdentity{
+		"owner": {Issuer: "https://identity.example.test", Subject: "subject-owner", Username: "chat_owner"},
+	}}
+	notices := &linkNotices{}
+	f.app.ConfigureAccessNotices(notices)
+	if err := f.app.ConfigureSignIn(ctx, application.SignInOIDC, nil, provider); err != nil {
+		t.Fatal(err)
+	}
+	signIn := func() error {
+		t.Helper()
+		if _, err := f.app.BeginOIDCSignIn(ctx, "/"); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := f.app.CompleteOIDCSignIn(ctx, provider.state, "owner")
+		return err
+	}
+	linked := func() bool {
+		t.Helper()
+		var linked bool
+		if err := f.pool.QueryRow(ctx, `SELECT oidc_issuer IS NOT NULL FROM users WHERE id=$1`, owner).Scan(&linked); err != nil {
+			t.Fatal(err)
+		}
+		return linked
+	}
+	if err := signIn(); !application.IsKind(err, application.KindUnauthorized) || linked() {
+		t.Fatalf("a domain owner linked by username: %v", err)
+	}
+	// Only a root owner allows it: not the domain owner for themself.
+	if _, err := f.app.AllowOIDCLink(as(owner), "chat_owner"); !application.IsKind(err, application.KindForbidden) || linked() {
+		t.Fatalf("a domain owner allowed their own link: %v", err)
+	}
+	cli := change.WithCredential(change.WithSource(ctx, "cli"), "cli", "")
+	if _, err := f.app.AllowOIDCLink(cli, "nobody_here"); !application.IsKind(err, application.KindNotFound) {
+		t.Fatalf("allowed an unknown person: %v", err)
+	}
+	// The person's page says which of these it is.
+	facts := func(want string) {
+		t.Helper()
+		got, err := f.app.PersonSignIn(cli, owner)
+		if err != nil || got.SingleSignOn != want || (want == "allowed") != (got.LinkAllowedUntil != nil) {
+			t.Fatalf("single sign-on on the page: %q until %v, want %q: %v", got.SingleSignOn, got.LinkAllowedUntil, want, err)
+		}
+	}
+	facts("held")
+	until, err := f.app.AllowOIDCLink(cli, "chat_owner")
+	if err != nil || time.Until(until) > time.Hour || time.Until(until) < 59*time.Minute {
+		t.Fatalf("allowance until %v: %v", until, err)
+	}
+	facts("allowed")
+	// A root owner may take it back before it is used.
+	if err := f.app.WithdrawOIDCLink(as(owner), "chat_owner"); !application.IsKind(err, application.KindForbidden) {
+		t.Fatalf("a domain owner withdrew their allowance: %v", err)
+	}
+	if err := f.app.WithdrawOIDCLink(cli, "chat_owner"); err != nil {
+		t.Fatal(err)
+	}
+	facts("held")
+	if _, err := f.app.AllowOIDCLink(cli, "chat_owner"); err != nil {
+		t.Fatal(err)
+	}
+	facts("allowed")
+	if len(notices.told) != 0 {
+		t.Fatalf("told of a link before one was made: %q", notices.told)
+	}
+	if err := signIn(); err != nil || !linked() {
+		t.Fatalf("the allowed link: %v", err)
+	}
+	facts("linked")
+	// The person's confirmed address hears of the link, so someone who didn't
+	// sign in can raise it.
+	if len(notices.told) != 1 || notices.told[0] != owner {
+		t.Fatalf("told of the link: %q, want %s", notices.told, owner)
+	}
+	var left bool
+	if err := f.pool.QueryRow(ctx, `SELECT oidc_link_allowed_until IS NOT NULL FROM users WHERE id=$1`, owner).Scan(&left); err != nil || left {
+		t.Fatalf("the allowance outlived its link: %v", err)
+	}
+	// Only a root owner unlinks it.
+	if err := f.app.UnlinkOIDC(as(owner), "chat_owner"); !application.IsKind(err, application.KindForbidden) || !linked() {
+		t.Fatalf("a domain owner unlinked themself: %v", err)
+	}
+}
+
+// linkNotices records whom single sign-on links are told to.
+type linkNotices struct {
+	application.AccessNotices
+	told []string
+}
+
+func (n *linkNotices) QueueOIDCLinkedNotice(_ context.Context, _ pgx.Tx, userID string) (string, error) {
+	n.told = append(n.told, userID)
+	return "", nil
 }

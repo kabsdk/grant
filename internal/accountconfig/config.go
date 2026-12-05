@@ -22,6 +22,9 @@ type Config struct {
 	// SignInMethod is ldap or oidc; ProviderName names the OIDC provider on
 	// the sign-in page.
 	SignInMethod, ProviderName string
+	// Organization is selfservice_ui.mail.organization: the header reads
+	// "Example · My account", or "My account" without it.
+	Organization string
 	// Origin is selfservice_ui.public_url, the address people use.
 	Origin string
 	Host   string

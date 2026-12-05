@@ -29,17 +29,29 @@ in.
 | `cmd/grant` | Startup and the command line |
 | `internal/config` | Reading and checking `grant.yaml` |
 | `internal/application` | Business rules, authorization and history for management and the API |
+| `internal/change` | History events and the entities each one names |
+| `internal/identity`, `internal/groups`, `internal/roles`, `internal/services` | The catalog's types |
 | `internal/httpapi`, `internal/httpui` | The REST API and the management site |
 | `internal/accounts` | My account's actions: sessions, profile, email, passwords, recovery |
 | `internal/accounthttp` | My account's pages |
-| `internal/accountmail` | My account's mail queue and SMTP |
-| `internal/accountstate` | Security versions shared by management and My account |
+| `internal/accountprotocol` | My account's requests and results, and their input rules |
+| `internal/accountconfig` | My account's settings |
+| `internal/accountmail` | Account email: the queue, the texts and SMTP |
+| `internal/accountstate` | Security state both sites share: versions, sign-in locks, known browsers |
+| `internal/personpassword`, `internal/profile` | Rules for people's passwords, and for names and other text |
+| `internal/passwordkey` | Encryption of service-account passwords |
 | `internal/ldapreconcile` | LDAP sync and writing people's passwords |
-| `scripts/ldap/prepare-389ds.sh` | Standalone directory preparation with embedded LDIF |
 | `internal/signin` | LDAP and OIDC sign-in |
-| `internal/listen` | Listeners and TLS |
-| `internal/postgres` | Migrations and database helpers |
+| `internal/listen` | Listeners, TLS and trusted proxies |
+| `internal/postgres` | Migrations, the schema check and database helpers |
+| `internal/clock` | The time zone both sites and mail show times in |
+| `internal/buildinfo` | The version a binary was built as |
+| `internal/testenv` | Whether an integration test without its database skips or fails |
+| `scripts/ldap/prepare-389ds.sh` | Standalone directory preparation with embedded LDIF |
+| `scripts/ldap/rfc2307bis.ldif` | The schema an OpenLDAP directory loads instead of `nis` |
 | `web` | Templates, stylesheet and scripts |
+| `website` | The manual |
+| `documentation/openapi.yaml` | The REST API's specification |
 | `examples` | The demo |
 | `test` | Test runners that need containers, and end-to-end journeys |
 
@@ -114,9 +126,9 @@ docker pull ghcr.io/genesary/openldap:2.6.15-debian-13
 docker pull quay.io/389ds/dirsrv:c9s
 ```
 
-The Compose runner builds Grant and can pull missing dependency images. Set
-`GRANT_BROWSER_PYTHON` as above when running `make test-compose` to include its
-Chromium checks.
+The Compose runner builds Grant and can pull missing dependency images; it
+needs `curl` and `jq` on the host. Set `GRANT_BROWSER_PYTHON` as above when
+running `make test-compose` to include its Chromium checks.
 
 The native-password runner uses an Alpine container for the Bash preparation
 script. It can pull `alpine:3.24` if missing and installs Bash and LDAP clients
@@ -130,14 +142,18 @@ plus `gofmt`, `go vet`, `staticcheck` and `govulncheck`, on every pull request.
 
 ## Releases
 
-Add a section `## vX.Y.Z` to `CHANGELOG.md` and push the tag `vX.Y.Z` on the
+Add each change to `## Unreleased` in `CHANGELOG.md` as it is made, and what
+an operator must do before or after upgrading to its **Upgrade notes**. To
+release, rename the section `## vX.Y.Z` and push the tag `vX.Y.Z` on the
 default branch. The release workflow runs every CI check, publishes
 `ghcr.io/kabsdk/grant:vX.Y.Z` for Linux amd64, checks that it can be pulled
 without credentials, and publishes the changelog's section as the GitHub
 release. Its summary gives the image's digest.
 
-Workflow actions are pinned to commits, with the version in a comment. To update
-one, find the commit with
+Workflow actions are pinned to commits, with the version in a comment, and the
+Dockerfile's base images to digests. Dependabot proposes updates to them, the
+Go modules and the demo's images every week; a weekly workflow runs
+`govulncheck` on `main`. To update an action by hand, find the commit with
 `git ls-remote --tags https://github.com/actions/checkout v4.4.0`.
 
 ## Writing documentation

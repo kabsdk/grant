@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"grant/internal/accountmail"
 	p "grant/internal/accountprotocol"
@@ -317,6 +319,9 @@ func TestVerificationOrdinaryQueueRestartRetriesAndStaleLease(t *testing.T) {
 	}
 }
 
+// A refused email fails at once. One that fails for a passing reason is
+// tried again until a retry would come after it expires; the last error
+// is kept, and each give-up is counted.
 func TestVerificationPermanentAndBoundedSMTPFailure(t *testing.T) {
 	for _, permanent := range []bool{false, true} {
 		t.Run(map[bool]string{false: "temporary", true: "permanent"}[permanent], func(t *testing.T) {
@@ -324,34 +329,121 @@ func TestVerificationPermanentAndBoundedSMTPFailure(t *testing.T) {
 			ctx := context.Background()
 			c := f.login(t)
 			issueVerification(t, f, c)
+			before := accountmail.FailedTotal()
 			calls := 0
-			for range 6 {
-				_, err := store.Step(ctx, sendFunc(func(context.Context, accountmail.Message) error {
-					calls++
-					return &accountmail.DeliveryError{Permanent: permanent}
-				}))
-				if err != nil {
+			fail := sendFunc(func(context.Context, accountmail.Message) error {
+				calls++
+				return &accountmail.DeliveryError{Permanent: permanent, Detail: "RCPT TO: 451 4.7.1 try later"}
+			})
+			for range 8 {
+				if _, err := store.Step(ctx, fail); err != nil {
 					t.Fatal(err)
 				}
 				mailSQL(t, f, `UPDATE account_mail_outbox SET next_attempt_at=clock_timestamp()`)
 			}
-			want := 5
+			var state, lastError string
+			var sealed []byte
+			if !permanent {
+				if err := f.pool.QueryRow(ctx, `SELECT state,last_error FROM account_mail_outbox`).Scan(&state, &lastError); err != nil ||
+					calls != 8 || state != "retrying" || lastError != "RCPT TO: 451 4.7.1 try later" {
+					t.Fatalf("after 8 passing failures: calls=%d state=%s last_error=%q err=%v", calls, state, lastError, err)
+				}
+				// The next retry would be an hour away, after the link expires.
+				mailSQL(t, f, `UPDATE account_mail_outbox SET expires_at=clock_timestamp()+interval '10 minutes'`)
+				if _, err := store.Step(ctx, fail); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := 9
 			if permanent {
 				want = 1
 			}
 			if calls != want {
-				t.Fatal("SMTP retry bound violated")
+				t.Fatalf("%d attempts, want %d", calls, want)
 			}
-			var state string
-			var sealed []byte
-			if err := f.pool.QueryRow(ctx, `SELECT state,payload FROM account_mail_outbox`).Scan(&state, &sealed); err != nil || state != "failed" || sealed != nil {
-				t.Fatal("terminal send failure retained secret")
+			if err := f.pool.QueryRow(ctx, `SELECT state,payload,last_error FROM account_mail_outbox`).Scan(&state, &sealed, &lastError); err != nil ||
+				state != "failed" || sealed != nil || lastError != "RCPT TO: 451 4.7.1 try later" {
+				t.Fatal("terminal send failure retained secret or lost its error")
+			}
+			if accountmail.FailedTotal() != before+1 {
+				t.Fatalf("give-ups counted: %d, want %d", accountmail.FailedTotal(), before+1)
 			}
 			account, err := f.service.OwnAccount(ctx, c.Token)
 			if err != nil || account.Email.Verified || account.PendingEmail.MailStatus != "failed" {
 				t.Fatal("send failure verified address or hid failure")
 			}
 		})
+	}
+}
+
+// Mail that expires after failed attempts has failed; mail no worker ever
+// tried has expired.
+func TestExpiredMailIsFailedOnlyAfterAnAttempt(t *testing.T) {
+	f, store := verificationSetup(t)
+	ctx := context.Background()
+	c := f.login(t)
+	issueVerification(t, f, c)
+	if _, err := store.Step(ctx, sendFunc(func(context.Context, accountmail.Message) error {
+		return &accountmail.DeliveryError{Detail: "connecting to the relay: connection refused"}
+	})); err != nil {
+		t.Fatal(err)
+	}
+	mailSQL(t, f, `INSERT INTO account_mail_outbox(user_id,workflow_id,purpose,payload,expires_at)
+	 SELECT user_id,workflow_id,'request_waiting_notice','{}',expires_at FROM account_mail_outbox`)
+	mailSQL(t, f, `UPDATE account_mail_outbox SET expires_at=created_at+interval '1 millisecond'`)
+	before := accountmail.FailedTotal()
+	if err := store.Cleanup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := f.pool.Query(ctx, `SELECT purpose,state,error_category,payload IS NULL FROM account_mail_outbox ORDER BY purpose`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for rows.Next() {
+		var purpose, state, category string
+		var erased bool
+		if err := rows.Scan(&purpose, &state, &category, &erased); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fmt.Sprintf("%s %s %s %v", purpose, state, category, erased))
+	}
+	if want := []string{"current_verification failed smtp_temporary true", "request_waiting_notice expired none true"}; !slices.Equal(got, want) ||
+		accountmail.FailedTotal() != before+1 {
+		t.Fatalf("after cleanup: %v, give-ups %d", got, accountmail.FailedTotal()-before)
+	}
+}
+
+// Request emails and access reminders leave the last part of the queue to
+// a person's own account mail, so a burst of requests can't hold up resets.
+func TestMailQueueKeepsRoomForAccountMail(t *testing.T) {
+	f, store := verificationSetup(t)
+	ctx := context.Background()
+	c := f.login(t)
+	workflow := issueVerification(t, f, c)
+	mailSQL(t, f, `INSERT INTO account_mail_outbox(user_id,workflow_id,purpose,payload,expires_at)
+	 SELECT $1,$2,'request_waiting_notice','{}',clock_timestamp()+interval '1 day' FROM generate_series(1,$3::int)`,
+		f.userID, workflow.RequestID, accountmail.QueueLimit-200-1)
+	enqueue := func(purpose string) error {
+		tx, err := f.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		err = store.Enqueue(ctx, tx, accountmail.Binding{ID: string(p.CorrelationID()), UserID: f.userID, WorkflowID: string(workflow.RequestID),
+			Purpose: purpose, ExpiresAt: time.Now().Add(time.Hour)}, "profile@example.test", "")
+		if err == nil {
+			err = tx.Commit(ctx)
+		}
+		return err
+	}
+	for _, routine := range []string{accountmail.NoticeRequestWaiting, accountmail.NoticeRequestDecided, accountmail.NoticeAccessEnding} {
+		if err := enqueue(routine); !errors.Is(err, accountmail.ErrQueueFull) {
+			t.Fatalf("%s with 800 waiting: %v", routine, err)
+		}
+	}
+	if err := enqueue("password_changed"); err != nil {
+		t.Fatalf("a security notice with 800 waiting: %v", err)
 	}
 }
 

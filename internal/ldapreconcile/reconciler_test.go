@@ -19,6 +19,9 @@ type fakeDirectory struct {
 	users   map[string]ObservedUser
 	groups  map[string]ObservedGroup
 	failAdd map[string]bool
+	// failMember refuses adding these DNs to a group, failRemoval taking
+	// them out of one.
+	failMember, failRemoval map[string]bool
 	// failModify refuses a change that replaces this attribute.
 	failModify string
 	calls      []string
@@ -28,7 +31,7 @@ type fakeDirectory struct {
 
 func newFakeDirectory() *fakeDirectory {
 	return &fakeDirectory{users: map[string]ObservedUser{}, groups: map[string]ObservedGroup{}, failAdd: map[string]bool{},
-		passwords: map[string]string{}}
+		failMember: map[string]bool{}, failRemoval: map[string]bool{}, passwords: map[string]string{}}
 }
 
 func (d *fakeDirectory) SetPassword(_ context.Context, dn, password string) error {
@@ -56,6 +59,10 @@ func (d *fakeDirectory) ReadUser(_ context.Context, dn string) (ObservedUser, bo
 		}
 	}
 	return ObservedUser{}, false, nil
+}
+func (d *fakeDirectory) ReadDescription(ctx context.Context, dn string) ([]string, bool, error) {
+	user, exists, err := d.ReadUser(ctx, dn)
+	return user.Attributes["description"], exists, err
 }
 func (d *fakeDirectory) ListGroups(context.Context) ([]ObservedGroup, error) {
 	out := make([]ObservedGroup, 0, len(d.groups))
@@ -123,6 +130,11 @@ func (d *fakeDirectory) DeleteEntry(_ context.Context, dn string) error {
 }
 func (d *fakeDirectory) AddMembers(_ context.Context, group ObservedGroup, members []string) error {
 	d.calls = append(d.calls, "add members to "+group.Name)
+	for _, member := range members {
+		if d.failMember[normalizeDN(member)] {
+			return fmt.Errorf("refused %s", member)
+		}
+	}
 	current := d.groups[group.Name]
 	current.Members = append(current.Members, members...)
 	d.groups[group.Name] = current
@@ -130,6 +142,11 @@ func (d *fakeDirectory) AddMembers(_ context.Context, group ObservedGroup, membe
 }
 func (d *fakeDirectory) RemoveMembers(_ context.Context, group ObservedGroup, members []string) error {
 	d.calls = append(d.calls, "remove members from "+group.Name)
+	for _, member := range members {
+		if d.failRemoval[normalizeDN(member)] {
+			return fmt.Errorf("refused %s", member)
+		}
+	}
 	current := d.groups[group.Name]
 	var retained []string
 	for _, existing := range current.Members {
@@ -151,17 +168,12 @@ const primaryGID = 2000
 
 func testConfig() Config {
 	return Config{
-		MaxRemovalsPerRun: testRemovalLimit,
-		UsersBaseDN:       "ou=people,dc=example", ServiceAccountsBaseDN: "ou=system,dc=example", GroupsBaseDN: "ou=groups,dc=example",
+		UsersBaseDN: "ou=people,dc=example", ServiceAccountsBaseDN: "ou=system,dc=example", GroupsBaseDN: "ou=groups,dc=example",
 		UsernameAttribute: "uid", GroupNameAttribute: "cn", GroupMemberAttribute: "member",
 		UserObjectClasses:  []string{"top", "inetOrgPerson", "posixAccount", "shadowAccount"},
 		GroupObjectClasses: []string{"top", "groupOfNames", "posixGroup"},
 	}
 }
-
-// testRemovalLimit is high enough that the removal limit never interferes
-// with tests about other behaviour.
-const testRemovalLimit = 1000
 
 func person(name string, uid int) DesiredUser {
 	return DesiredUser{Username: name, Kind: "person", DisplayName: strings.ToUpper(name[:1]) + name[1:], Status: "active",
@@ -432,8 +444,68 @@ func TestFailedUserCreationIsNotAddedToGroups(t *testing.T) {
 	if err != nil || len(result.Errors) != 1 || !strings.Contains(result.Errors[0], "create user carol") {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
-	if len(directory.groups["g_team"].Members) != 2 || result.MembershipsRemoved != 0 {
-		t.Fatalf("g_team = %v; a failed creation must add nothing and remove nothing", directory.groups["g_team"].Members)
+	// carol waits for her entry; former, someone else, still leaves.
+	if !slices.Equal(directory.groups["g_team"].Members, []string{userDN("alice")}) || result.MembershipsRemoved != 1 {
+		t.Fatalf("g_team = %v; a failed creation must add only that person and remove the others", directory.groups["g_team"].Members)
+	}
+}
+
+// One member the directory refuses doesn't hold back the others: they are
+// added one at a time, and only a removal of that same person waits.
+func TestARefusedMemberHoldsBackOnlyThemself(t *testing.T) {
+	directory := newFakeDirectory()
+	for index, name := range []string{"alice", "bob", "carol"} {
+		directory.users[name] = observedPerson(name, 10001+index)
+	}
+	moved := "uid=bob,ou=old,dc=example"
+	directory.groups["g_iam_user"] = observedGroup("g_iam_user", primaryGID, userDN("alice"), userDN("bob"), userDN("carol"))
+	directory.groups["g_team"] = observedGroup("g_team", 10012, moved, userDN("former"))
+	directory.failMember[normalizeDN(userDN("bob"))] = true
+	desired := DesiredState{
+		Users:  []DesiredUser{person("alice", 10001), person("bob", 10002), person("carol", 10003)},
+		Groups: []DesiredGroup{primaryGroup(), {Name: "g_team", GIDNumber: 10012, Usernames: []string{"alice", "bob", "carol"}}},
+	}
+	result, err := Reconcile(context.Background(), testConfig(), desired, directory, false)
+	if err != nil || len(result.Errors) != 1 || !strings.Contains(result.Errors[0], "add "+userDN("bob")+" to g_team") {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	members := directory.groups["g_team"].Members
+	slices.Sort(members)
+	if want := []string{userDN("alice"), moved, userDN("carol")}; !slices.Equal(members, want) || result.MembershipsAdded != 2 || result.MembershipsRemoved != 1 {
+		t.Fatalf("g_team = %v, want %v; result=%+v", members, want, result)
+	}
+}
+
+// One removal the directory refuses doesn't hold back the group's others, and
+// only that person's entry is kept.
+func TestARefusedRemovalHoldsBackOnlyThatOne(t *testing.T) {
+	directory := newFakeDirectory()
+	for index, name := range []string{"alice", "bob", "carol"} {
+		directory.users[name] = observedPerson(name, 10001+index)
+	}
+	directory.groups["g_iam_user"] = observedGroup("g_iam_user", primaryGID, userDN("alice"))
+	directory.groups["g_team"] = observedGroup("g_team", 10012, userDN("alice"), userDN("bob"), userDN("carol"))
+	directory.failRemoval[normalizeDN(userDN("bob"))] = true
+	desired := DesiredState{
+		Users:  []DesiredUser{person("alice", 10001)},
+		Groups: []DesiredGroup{primaryGroup(), {Name: "g_team", GIDNumber: 10012, Usernames: []string{"alice"}}},
+	}
+	result, err := Reconcile(context.Background(), testConfig(), desired, directory, false)
+	if err != nil || result.MembershipsRemoved != 1 || !slices.ContainsFunc(result.Errors, func(e string) bool {
+		return strings.Contains(e, "remove "+userDN("bob")+" from g_team")
+	}) {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	members := directory.groups["g_team"].Members
+	slices.Sort(members)
+	if want := []string{userDN("alice"), userDN("bob")}; !slices.Equal(members, want) {
+		t.Fatalf("g_team = %v, want %v", members, want)
+	}
+	if _, kept := directory.users["bob"]; !kept {
+		t.Fatal("bob's entry went though g_team still lists it")
+	}
+	if _, kept := directory.users["carol"]; kept {
+		t.Fatal("carol's entry stayed though she left every group")
 	}
 }
 
@@ -496,92 +568,16 @@ func aliceOnly(groups ...DesiredGroup) DesiredState {
 	return DesiredState{Users: []DesiredUser{person("alice", 10001)}, Groups: append([]DesiredGroup{primaryGroup()}, groups...)}
 }
 
-func TestRemovalsOverTheLimitAreSkipped(t *testing.T) {
-	directory := newFakeDirectory()
-	directory.users["alice"] = observedPerson("alice", 10001)
-	directory.groups = unknownGroups(12)
-	// Grant suddenly wants only one new group: the classic "wrong or empty
-	// database" symptom. Twelve deletions exceed the limit of ten.
-	config := testConfig()
-	config.MaxRemovalsPerRun = 10
-	result, err := Reconcile(context.Background(), config, aliceOnly(DesiredGroup{Name: "g_new", GIDNumber: 10011, Usernames: []string{"alice"}}), directory, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.GroupsDeleted != 0 || len(directory.groups) != 14 {
-		t.Fatalf("deleted %d groups over the limit; %d remain", result.GroupsDeleted, len(directory.groups))
-	}
-	if result.GroupsCreated != 1 {
-		t.Fatalf("additions must still be applied: created=%d", result.GroupsCreated)
-	}
-	if len(result.Errors) != 1 || !strings.Contains(result.Errors[0], "skipped all 12 planned removals because the limit is 10") {
-		t.Fatalf("errors=%v", result.Errors)
-	}
-}
-
-func TestRemovalsWithinTheLimitAreApplied(t *testing.T) {
-	directory := newFakeDirectory()
-	directory.users["alice"] = observedPerson("alice", 10001)
-	directory.groups = unknownGroups(10)
-	config := testConfig()
-	config.MaxRemovalsPerRun = 10
-	result, err := Reconcile(context.Background(), config, aliceOnly(), directory, false)
-	if err != nil || result.GroupsDeleted != 10 || len(result.Errors) != 0 {
-		t.Fatalf("deleted=%d errors=%v err=%v", result.GroupsDeleted, result.Errors, err)
-	}
-}
-
-// Deleting one group takes its access from every member, so it counts as
-// that many removals: an empty Grant cannot quietly delete a few big groups.
-func TestADeletedGroupCountsByItsMembers(t *testing.T) {
-	directory := newFakeDirectory()
-	directory.users["alice"] = observedPerson("alice", 10001)
-	directory.groups["g_iam_user"] = observedGroup("g_iam_user", primaryGID, userDN("alice"))
-	var members []string
-	for index := range 11 {
-		members = append(members, userDN(fmt.Sprintf("member%02d", index)))
-	}
-	directory.groups["g_big"] = observedGroup("g_big", 10100, members...)
-	directory.groups["g_none"] = observedGroup("g_none", 10101)
-	config := testConfig()
-	config.MaxRemovalsPerRun = 11
-	result, err := Reconcile(context.Background(), config, aliceOnly(), directory, false)
-	if err != nil || result.GroupsDeleted != 0 || len(result.Errors) != 1 || !strings.Contains(result.Errors[0], "skipped all 12 planned removals") {
-		t.Fatalf("result=%+v err=%v", result, err)
-	}
-	config.MaxRemovalsPerRun = 12
-	result, err = Reconcile(context.Background(), config, aliceOnly(), directory, false)
-	if err != nil || result.GroupsDeleted != 2 || len(result.Errors) != 0 {
-		t.Fatalf("result=%+v err=%v", result, err)
-	}
-}
-
-func TestRemovalLimitCountsMembershipsUsersAndZeroMeansNone(t *testing.T) {
+// Grant is authoritative for its subtrees: a run makes every removal its
+// data calls for, however many, and that is no problem to report.
+func TestEveryRemovalIsMade(t *testing.T) {
 	directory := newFakeDirectory()
 	directory.users["alice"] = observedPerson("alice", 10001)
 	directory.users["bob"] = observedPerson("bob", 10002)
-	directory.users["stranger"] = observedPerson("stranger", 12345)
-	directory.groups["g_iam_user"] = observedGroup("g_iam_user", primaryGID, userDN("alice"))
-	directory.groups["g_team"] = observedGroup("g_team", 10012, userDN("alice"), userDN("carol"), userDN("dan"))
-	bob := person("bob", 10002)
-	bob.Status = "retired"
-	desired := aliceOnly(DesiredGroup{Name: "g_team", GIDNumber: 10012, Usernames: []string{"alice"}})
-	desired.Users = append(desired.Users, bob)
-	config := testConfig()
-	config.MaxRemovalsPerRun = 0
-	result, err := Reconcile(context.Background(), config, desired, directory, false)
-	if err != nil || result.MembershipsRemoved != 0 || result.UsersDeleted != 0 || len(directory.groups["g_team"].Members) != 3 {
-		t.Fatalf("result=%+v err=%v", result, err)
-	}
-	config.MaxRemovalsPerRun = 3
-	result, err = Reconcile(context.Background(), config, desired, directory, false)
-	if err != nil || result.UsersDeleted != 0 || !strings.Contains(strings.Join(result.Errors, "\n"), "skipped all 4 planned removals") {
-		t.Fatalf("an unknown user must count as a removal: result=%+v err=%v", result, err)
-	}
-	config.MaxRemovalsPerRun = 4
-	result, err = Reconcile(context.Background(), config, desired, directory, false)
-	if err != nil || result.MembershipsRemoved != 2 || result.UsersDeleted != 2 || len(result.Errors) != 0 {
-		t.Fatalf("result=%+v err=%v", result, err)
+	directory.groups = unknownGroups(60)
+	result, err := Reconcile(context.Background(), testConfig(), aliceOnly(), directory, false)
+	if err != nil || result.GroupsDeleted != 60 || result.UsersDeleted != 1 || len(result.Errors) != 0 {
+		t.Fatalf("groups deleted=%d users deleted=%d errors=%v err=%v", result.GroupsDeleted, result.UsersDeleted, result.Errors, err)
 	}
 }
 
@@ -622,5 +618,65 @@ func TestInventoryAndClear(t *testing.T) {
 func TestNormalizeDNMatchesEqualDN(t *testing.T) {
 	if normalizeDN("UID=Bob, OU=People,DC=example") != normalizeDN("uid=bob,ou=people,dc=example") {
 		t.Fatal("equal DNs normalize differently")
+	}
+}
+
+// The found entries shown put people first and leave room for groups.
+func TestFoundEntriesShowPeopleFirstAndGroupsToo(t *testing.T) {
+	names := func(prefix string, n int) []string {
+		var out []string
+		for i := range n {
+			out = append(out, fmt.Sprintf("%s%03d", prefix, i))
+		}
+		return out
+	}
+	desired := DesiredState{Users: []DesiredUser{{Username: "Alice", Kind: "person", Status: "active"},
+		{Username: "gone", Kind: "person", Status: "retired"}, {Username: "svc", Kind: "service", Status: "active"}}}
+	for _, c := range []struct {
+		users, groups, wantUsers, wantGroups int
+	}{{60, 30, 26, 24}, {100, 3, 47, 3}, {2, 100, 2, 48}, {3, 2, 3, 2}} {
+		inventory := Inventory{Users: names("uid=u", c.users), Groups: names("cn=g", c.groups), Usernames: map[string]string{}}
+		for _, dn := range inventory.Users {
+			inventory.Usernames[dn] = dn
+		}
+		inventory.Usernames[inventory.Users[len(inventory.Users)-1]] = "alice"
+		inventory.Usernames[inventory.Users[0]] = "gone"
+		people := inventory.People(desired)
+		if !slices.Equal(people, inventory.Users[len(inventory.Users)-1:]) {
+			t.Fatalf("people among %d users: %v", c.users, people)
+		}
+		sample := inventory.Sample(people, 50)
+		users, groups := 0, 0
+		for _, dn := range sample {
+			if strings.HasPrefix(dn, "uid=") {
+				users++
+			} else {
+				groups++
+			}
+		}
+		if sample[0] != people[0] || users != c.wantUsers || groups != c.wantGroups {
+			t.Errorf("%d users, %d groups: shown %d users and %d groups, first %s", c.users, c.groups, users, groups, sample[0])
+		}
+	}
+}
+
+// unreadableIDs is a directory whose base entries' IDs can't be read.
+type unreadableIDs struct{ *fakeDirectory }
+
+func (unreadableIDs) EntryID(context.Context, string) (string, error) { return "", nil }
+
+// A directory that can't say its base entries' IDs is named by its address,
+// so another directory with the same bases isn't taken for it.
+func TestADirectoryWithoutIDsIsNamedByItsAddress(t *testing.T) {
+	config := testConfig()
+	config.URL = "ldaps://one.example.test"
+	one, err := directoryIdentity(context.Background(), unreadableIDs{newFakeDirectory()}, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.URL = "ldaps://two.example.test"
+	two, err := directoryIdentity(context.Background(), unreadableIDs{newFakeDirectory()}, config)
+	if err != nil || one == two || !strings.HasPrefix(one, "ldaps://one.example.test | ") {
+		t.Fatalf("identities %q and %q: %v", one, two, err)
 	}
 }

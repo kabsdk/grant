@@ -33,6 +33,11 @@ import (
 type Error struct {
 	Code        string
 	OperationID *p.ID
+	// RetryAt is when a rate_limited request may be made again.
+	RetryAt time.Time
+	// Resumed, when the directory refused a password set from a link, is
+	// the link's new session: the person chooses another password with it.
+	Resumed *p.ResetCredential
 }
 
 func (e *Error) Error() string { return "account command: " + e.Code }
@@ -40,6 +45,7 @@ func (e *Error) Error() string { return "account command: " + e.Code }
 // AccountCode lets management explain a refusal without importing this package.
 func (e *Error) AccountCode() string { return e.Code }
 func denied(code string) error       { return &Error{Code: code} }
+func limited(until time.Time) error  { return &Error{Code: "rate_limited", RetryAt: until} }
 
 // confirmEmail confirms the person's current address. Another person may
 // already have confirmed it, since an address counts as taken only once
@@ -227,23 +233,26 @@ func (s *Service) browser(token p.Secret, family p.Family, b p.BrowserContext) e
 }
 
 // countAttempt adds one attempt to a durable window and returns how many it
-// now holds, never more than limit+1. Even rejected attempts are committed by
-// admission.
-func countAttempt(ctx context.Context, tx pgx.Tx, scope, key string, limit, seconds int) (int, error) {
+// now holds, never more than limit+1, and when the window ends. Even rejected
+// attempts are committed by admission.
+func countAttempt(ctx context.Context, tx pgx.Tx, scope, key string, limit, seconds int) (int, time.Time, error) {
 	var attempts int
+	var ends time.Time
 	err := tx.QueryRow(ctx, `INSERT INTO account_admission_buckets(scope,key_hash,window_started_at,attempts)
 		VALUES($1,$2,clock_timestamp(),1) ON CONFLICT(scope,key_hash) DO UPDATE SET
 		attempts=CASE WHEN account_admission_buckets.window_started_at<=clock_timestamp()-make_interval(secs=>$3)
 		 THEN 1 ELSE LEAST(account_admission_buckets.attempts+1,$4+1) END,
 		window_started_at=CASE WHEN account_admission_buckets.window_started_at<=clock_timestamp()-make_interval(secs=>$3)
-		 THEN clock_timestamp() ELSE account_admission_buckets.window_started_at END RETURNING attempts`, scope, digest(key), seconds, limit).Scan(&attempts)
-	return attempts, err
+		 THEN clock_timestamp() ELSE account_admission_buckets.window_started_at END
+		RETURNING attempts,window_started_at+make_interval(secs=>$3)`, scope, digest(key), seconds, limit).Scan(&attempts, &ends)
+	return attempts, ends, err
 }
 
-// budget counts one attempt and reports whether it is within the limit.
-func budget(ctx context.Context, tx pgx.Tx, scope, key string, limit, seconds int) (bool, error) {
-	attempts, err := countAttempt(ctx, tx, scope, key, limit, seconds)
-	return attempts <= limit, err
+// budget counts one attempt and reports whether it is within the limit, and
+// when the window ends.
+func budget(ctx context.Context, tx pgx.Tx, scope, key string, limit, seconds int) (bool, time.Time, error) {
+	attempts, ends, err := countAttempt(ctx, tx, scope, key, limit, seconds)
+	return attempts <= limit, ends, err
 }
 
 // clientBudget counts one attempt from a client and reports whether it is
@@ -264,24 +273,26 @@ func budget(ctx context.Context, tx pgx.Tx, scope, key string, limit, seconds in
 // budget, enough to keep the recovery queue full and real requests from
 // being sent. Per /48 that attacker is one client again. A household has
 // one /48 or less, so it loses nothing.
-func clientBudget(ctx context.Context, tx pgx.Tx, purpose string, ip *p.ClientIP, global, perIP, reserved, window int) (clientVerdict, error) {
-	attempts, err := countAttempt(ctx, tx, purpose+"_ip", ipKey(ip), perIP, window)
+//
+// A refused client is also told when the window that refused it ends.
+func clientBudget(ctx context.Context, tx pgx.Tx, purpose string, ip *p.ClientIP, global, perIP, reserved, window int) (clientVerdict, time.Time, error) {
+	attempts, ends, err := countAttempt(ctx, tx, purpose+"_ip", ipKey(ip), perIP, window)
 	if err != nil || attempts > perIP {
-		return clientOverOwnLimit, err
+		return clientOverOwnLimit, ends, err
 	}
 	if network, ok := ipNetworkKey(ip); ok {
-		if attempts, err = countAttempt(ctx, tx, purpose+"_net", network, 2*perIP, window); err != nil || attempts > 2*perIP {
-			return clientOverOwnLimit, err
+		if attempts, ends, err = countAttempt(ctx, tx, purpose+"_net", network, 2*perIP, window); err != nil || attempts > 2*perIP {
+			return clientOverOwnLimit, ends, err
 		}
 	}
 	if attempts <= reserved {
-		return clientAdmitted, nil
+		return clientAdmitted, time.Time{}, nil
 	}
-	allowed, err := budget(ctx, tx, purpose+"_global", "global", global, window)
+	allowed, ends, err := budget(ctx, tx, purpose+"_global", "global", global, window)
 	if err != nil || !allowed {
-		return clientOverGlobalLimit, err
+		return clientOverGlobalLimit, ends, err
 	}
-	return clientAdmitted, nil
+	return clientAdmitted, time.Time{}, nil
 }
 
 // clientVerdict is what clientBudget decided. On an error it is never
@@ -337,16 +348,17 @@ func ipNetworkKey(ip *p.ClientIP) (string, bool) {
 
 func (s *Service) admit(ctx context.Context, purpose string, ip *p.ClientIP) error {
 	allowed := false
+	var until time.Time
 	err := s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		global, perIP, reserved, window := 300, 30, 10, 600
 		if purpose == "login" || purpose == "fresh" || purpose == "oidc" {
 			global, perIP, reserved, window = 100, 20, 5, 900
 		}
-		verdict, err := clientBudget(ctx, tx, purpose, ip, global, perIP, reserved, window)
+		verdict, ends, err := clientBudget(ctx, tx, purpose, ip, global, perIP, reserved, window)
 		if err != nil {
 			return err
 		}
-		allowed = verdict == clientAdmitted
+		allowed, until = verdict == clientAdmitted, ends
 		_, err = tx.Exec(ctx, `DELETE FROM account_admission_buckets WHERE (scope,key_hash) IN
 		 (SELECT scope,key_hash FROM account_admission_buckets WHERE window_started_at<clock_timestamp()-interval '1 day' LIMIT 100)`)
 		return err
@@ -356,7 +368,7 @@ func (s *Service) admit(ctx context.Context, purpose string, ip *p.ClientIP) err
 	}
 	if !allowed {
 		log.Printf("selfservice: %s rate limit reached for client %s", purpose, ipKey(ip))
-		return denied("rate_limited")
+		return limited(until)
 	}
 	return nil
 }
@@ -383,8 +395,9 @@ func (s *Service) CreatePreauthentication(ctx context.Context, request p.Preauth
 			return err
 		}
 		err = tx.QueryRow(ctx, `INSERT INTO account_sessions(token_hash,family,sign_in_revision,idle_expires_at,absolute_expires_at)
-		 SELECT $1,'preauthentication',revision,clock_timestamp()+interval '10 minutes',clock_timestamp()+interval '10 minutes'
-		 FROM account_sign_in_state WHERE method=$3 AND revision=$2 RETURNING absolute_expires_at`, digest(string(token)), s.revision, s.method).Scan(&expires)
+		 SELECT $1,'preauthentication',revision,clock_timestamp()+make_interval(secs=>$4),clock_timestamp()+make_interval(secs=>$4)
+		 FROM account_sign_in_state WHERE method=$3 AND revision=$2 RETURNING absolute_expires_at`, digest(string(token)), s.revision, s.method,
+			accountstate.StepLifetime.Seconds()).Scan(&expires)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return denied("mode_disabled")
 		}
@@ -475,12 +488,19 @@ func (s *Service) LoginLDAP(ctx context.Context, token p.Secret, request p.LDAPS
 		return nil, denied("temporarily_locked")
 	}
 	// Unknown/ineligible people take the same bounded LDAP verification path.
-	verifyCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	verifyCtx, cancel := context.WithTimeout(ctx, accountstate.DirectoryCheckBudget)
 	verifyErr := s.verifier.VerifyPassword(verifyCtx, username, string(request.Password))
 	if verifyErr == nil {
 		verifyErr = verifyCtx.Err()
 	}
+	unreachable := errors.Is(verifyErr, accountstate.ErrDirectoryUnavailable) || verifyCtx.Err() != nil
 	cancel()
+	// A directory that can't answer says nothing about the password, so
+	// nothing is counted, for the name or for a known browser.
+	if unreachable {
+		log.Printf("selfservice: sign-in unavailable: %v", verifyErr)
+		return nil, denied("directory_unavailable")
+	}
 	if !eligible || verifyErr != nil {
 		// Counted on the lease's own connection, before the lease is released,
 		// so the next attempt at this name already sees it.
@@ -524,8 +544,9 @@ func (s *Service) LoginLDAP(ctx context.Context, token p.Secret, request p.LDAPS
 		var sessionID string
 		err = tx.QueryRow(ctx, `INSERT INTO account_sessions(token_hash,family,user_id,authentication_method,credential_version,authentication_version,
 		 lifecycle_version,sign_in_revision,idle_expires_at,absolute_expires_at)
-		 VALUES($1,'account',$2,'ldap',$3,$4,$5,$6,clock_timestamp()+interval '30 minutes',clock_timestamp()+interval '8 hours')
-		 RETURNING id::text,idle_expires_at`, digest(string(issued)), userID, after.CredentialVersion, after.AuthenticationVersion, after.LifecycleVersion, s.revision).Scan(&sessionID, &expires)
+		 VALUES($1,'account',$2,'ldap',$3,$4,$5,$6,clock_timestamp()+make_interval(secs=>$7),clock_timestamp()+make_interval(secs=>$8))
+		 RETURNING id::text,idle_expires_at`, digest(string(issued)), userID, after.CredentialVersion, after.AuthenticationVersion, after.LifecycleVersion, s.revision,
+			accountstate.SessionIdle.Seconds(), accountstate.SessionAbsolute.Seconds()).Scan(&sessionID, &expires)
 		if err != nil {
 			return err
 		}
@@ -566,46 +587,15 @@ func (s *Service) failedLogin(ctx context.Context, identifier []byte, step strin
 	})
 }
 
-// The lockout. The first lockFreeFailures wrong passwords for a name cost
-// nothing; each one after that locks the name for twice as long as the one
-// before, from 1 minute up to lockMax. The failures are forgotten a day after
-// the last one, not when someone signs in. A guesser who keeps at it gets
-// about lockFreeFailures + 6 + 24 tries a day per name; with a fixed 1-minute
-// lock, as before, it was over 1,400. A person who mistypes is kept out for a
-// minute or two at most, and never from a browser they have signed in with
-// (knownBrowser).
-const (
-	lockFreeFailures = 4
-	lockMax          = time.Hour
-	lockMemory       = 24 * time.Hour
-)
+// The lockout is accountstate's, under My account's own keys (throttleKey).
+const lockFreeFailures = accountstate.LockFreeFailures
 
 // lockFor is how long the failures-th failure in a row locks the name.
-func lockFor(failures int) time.Duration {
-	if failures <= lockFreeFailures {
-		return 0
-	}
-	lock := time.Minute
-	for i := lockFreeFailures + 1; i < failures && lock < lockMax; i++ {
-		lock *= 2
-	}
-	return min(lock, lockMax)
-}
+func lockFor(failures int) time.Duration { return accountstate.LockFor(failures) }
 
 func (s *Service) failedLoginTx(ctx context.Context, tx pgx.Tx, identifier []byte, step string, ip *p.ClientIP) error {
-	var failures int
-	err := tx.QueryRow(ctx, `INSERT INTO login_throttles(identifier_hash,failed_attempts,last_failed_at) VALUES($1,1,clock_timestamp())
-	 ON CONFLICT(identifier_hash) DO UPDATE SET failed_attempts=CASE WHEN login_throttles.last_failed_at<clock_timestamp()-make_interval(secs=>$2)
-	 THEN 1 ELSE login_throttles.failed_attempts+1 END,last_failed_at=clock_timestamp() RETURNING failed_attempts`,
-		identifier, lockMemory.Seconds()).Scan(&failures)
-	if err != nil {
+	if err := accountstate.CountFailure(ctx, tx, identifier); err != nil {
 		return err
-	}
-	if lock := lockFor(failures); lock > 0 {
-		if _, err := tx.Exec(ctx, `UPDATE login_throttles SET locked_until=clock_timestamp()+make_interval(secs=>$2) WHERE identifier_hash=$1`,
-			identifier, lock.Seconds()); err != nil {
-			return err
-		}
 	}
 	return s.event(ctx, tx, "account_login.failed", "", "", map[string]string{
 		"identifier_hash": hex.EncodeToString(identifier), "step": step, "client_ip": clientAddress(ip)})
@@ -653,13 +643,14 @@ func (s *Service) ownHash(ctx context.Context, tx pgx.Tx, tokenHash []byte) (act
 	return a, err
 }
 func touch(ctx context.Context, tx pgx.Tx, id string) error {
-	_, err := tx.Exec(ctx, `UPDATE account_sessions SET idle_expires_at=LEAST(absolute_expires_at,clock_timestamp()+interval '30 minutes') WHERE id=$1`, id)
+	_, err := tx.Exec(ctx, `UPDATE account_sessions SET idle_expires_at=LEAST(absolute_expires_at,clock_timestamp()+make_interval(secs=>$2)) WHERE id=$1`,
+		id, accountstate.SessionIdle.Seconds())
 	return err
 }
 func policy(ctx context.Context, db accountstate.DB) (p.PasswordPolicy, error) {
 	var out p.PasswordPolicy
 	var age int64
-	err := db.QueryRow(ctx, `SELECT revision,minimum_length,maximum_length,maximum_bytes,maximum_age_seconds,history_count,require_special,projection_status FROM person_password_policy`).Scan(&out.Revision, &out.MinimumLength, &out.MaximumLength, &out.MaximumUTF8Bytes, &age, &out.HistoryCount, &out.RequireSpecial, &out.ProjectionState)
+	err := db.QueryRow(ctx, `SELECT revision,minimum_length,maximum_length,maximum_bytes,maximum_age_seconds,history_count,require_mix,require_special,projection_status FROM person_password_policy`).Scan(&out.Revision, &out.MinimumLength, &out.MaximumLength, &out.MaximumUTF8Bytes, &age, &out.HistoryCount, &out.RequireMix, &out.RequireSpecial, &out.ProjectionState)
 	out.MaximumAgeSeconds = json.RawMessage(strconv.FormatInt(age, 10))
 	return out, err
 }
@@ -826,8 +817,9 @@ func (s *Service) Rotate(ctx context.Context, token p.Secret, request p.EmptyMut
 		var newID string
 		err = tx.QueryRow(ctx, `INSERT INTO account_sessions(token_hash,family,user_id,authentication_method,credential_version,authentication_version,
 		 lifecycle_version,sign_in_revision,idle_expires_at,absolute_expires_at) SELECT $1,family,user_id,authentication_method,credential_version,
-		 authentication_version,lifecycle_version,sign_in_revision,LEAST(absolute_expires_at,clock_timestamp()+interval '30 minutes'),absolute_expires_at
-		 FROM account_sessions WHERE id=$2 RETURNING id::text,idle_expires_at`, digest(string(issued)), a.sessionID).Scan(&newID, &expires)
+		 authentication_version,lifecycle_version,sign_in_revision,LEAST(absolute_expires_at,clock_timestamp()+make_interval(secs=>$3)),absolute_expires_at
+		 FROM account_sessions WHERE id=$2 RETURNING id::text,idle_expires_at`, digest(string(issued)), a.sessionID,
+			accountstate.SessionIdle.Seconds()).Scan(&newID, &expires)
 		if err != nil {
 			return err
 		}

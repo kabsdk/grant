@@ -181,6 +181,9 @@ func (s *Service) CreateAPIToken(ctx context.Context, cmd CreateAPIToken) (Issue
 		if err := authorizeTokenManagement(ctx, tx, owner); err != nil {
 			return err
 		}
+		if err := requireConfirmed(ctx, tx); err != nil {
+			return err
+		}
 		if !owner.active {
 			return &AppError{Kind: KindConflict, Message: "only an active user can receive an API token"}
 		}

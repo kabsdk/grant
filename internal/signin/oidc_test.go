@@ -88,7 +88,7 @@ func TestOIDCProviderAuthorizationAndTokenVerification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	address, err := provider.AuthorizationURL("state-value", "expected-nonce", "challenge-value")
+	address, err := provider.AuthorizationURL("state-value", "expected-nonce", "challenge-value", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,11 +111,26 @@ func TestOIDCProviderAuthorizationAndTokenVerification(t *testing.T) {
 	if query.Has("prompt") || query.Has("max_age") {
 		t.Fatal("a fresh sign-in was asked for without force_login")
 	}
-	if _, err := provider.ExchangeAndVerify(context.Background(), "reused-login", "pkce-verifier", "expected-nonce", time.Now()); err != nil {
+	if _, err := provider.ExchangeAndVerify(context.Background(), "reused-login", "pkce-verifier", "expected-nonce", time.Now(), false); err != nil {
 		t.Fatal("an earlier provider sign-in was refused without force_login:", err)
 	}
+	// Confirming it's them in Management asks for a fresh sign-in, and
+	// takes nothing else.
+	confirming, err := provider.AuthorizationURL("state-value", "expected-nonce", "challenge-value", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh, err := url.Parse(confirming); err != nil || fresh.Query().Get("prompt") != "login" || fresh.Query().Get("max_age") != "0" {
+		t.Fatalf("a confirmation didn't ask for a fresh sign-in: %s %v", confirming, err)
+	}
+	if _, err := provider.ExchangeAndVerify(context.Background(), "reused-login", "pkce-verifier", "expected-nonce", time.Now(), true); err == nil {
+		t.Fatal("a confirmation took an earlier provider sign-in")
+	}
+	if identity, err := provider.ExchangeAndVerify(context.Background(), "fresh-login", "pkce-verifier", "expected-nonce", time.Now(), true); err != nil || !identity.Fresh {
+		t.Fatalf("a confirmation refused a fresh sign-in: %+v %v", identity, err)
+	}
 
-	identity, err := provider.ExchangeAndVerify(context.Background(), "valid", "pkce-verifier", "expected-nonce", time.Now())
+	identity, err := provider.ExchangeAndVerify(context.Background(), "valid", "pkce-verifier", "expected-nonce", time.Now(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +143,7 @@ func TestOIDCProviderAuthorizationAndTokenVerification(t *testing.T) {
 
 	for _, code := range []string{"wrong-nonce", "wrong-audience", "wrong-issuer", "expired", "unsigned", "wrong-azp"} {
 		t.Run(code, func(t *testing.T) {
-			if _, err := provider.ExchangeAndVerify(context.Background(), code, "pkce-verifier", "expected-nonce", time.Now()); err == nil {
+			if _, err := provider.ExchangeAndVerify(context.Background(), code, "pkce-verifier", "expected-nonce", time.Now(), false); err == nil {
 				t.Fatalf("%s token was accepted", code)
 			}
 		})
@@ -210,7 +225,7 @@ func TestForceLoginRequiresAFreshProviderSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	address, err := provider.AuthorizationURL("state", "expected-nonce", "challenge")
+	address, err := provider.AuthorizationURL("state", "expected-nonce", "challenge", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,12 +237,82 @@ func TestForceLoginRequiresAFreshProviderSignIn(t *testing.T) {
 		t.Fatalf("force_login did not ask for a fresh sign-in: %v", query)
 	}
 	started := time.Now()
-	if _, err := provider.ExchangeAndVerify(context.Background(), "fresh", "verifier", "expected-nonce", started); err != nil {
+	if _, err := provider.ExchangeAndVerify(context.Background(), "fresh", "verifier", "expected-nonce", started, false); err != nil {
 		t.Fatal("fresh sign-in refused:", err)
 	}
 	for _, code := range []string{"reused", "no-auth-time"} {
-		if _, err := provider.ExchangeAndVerify(context.Background(), code, "verifier", "expected-nonce", started); err == nil {
+		if _, err := provider.ExchangeAndVerify(context.Background(), code, "verifier", "expected-nonce", started, false); err == nil {
 			t.Fatalf("%s sign-in accepted with force_login", code)
+		}
+	}
+}
+
+// With required_acr, Grant asks the provider for those classes and refuses an
+// ID token that doesn't carry one of them, since a provider may ignore the
+// request.
+func TestRequiredACRRefusesOtherSignIns(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var server *httptest.Server
+	handler := http.NewServeMux()
+	handler.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, map[string]any{
+			"issuer": server.URL, "authorization_endpoint": server.URL + "/authorize",
+			"token_endpoint": server.URL + "/token", "jwks_uri": server.URL + "/keys",
+			"id_token_signing_alg_values_supported": []string{"RS256"},
+		})
+	})
+	handler.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, map[string]any{"keys": []map[string]string{{
+			"kty": "RSA", "kid": "test-key", "use": "sig", "alg": "RS256",
+			"n": base64.RawURLEncoding.EncodeToString(key.PublicKey.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.PublicKey.E)).Bytes()),
+		}}})
+	})
+	handler.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("parse token form: %v", err)
+		}
+		claims := map[string]any{
+			"iss": server.URL, "sub": "subject-1", "aud": "grant-client", "nonce": "expected-nonce", "preferred_username": "alice",
+			"exp": time.Now().Add(time.Minute).Unix(), "iat": time.Now().Unix(),
+		}
+		if code := r.PostForm.Get("code"); code != "none" {
+			claims["acr"] = code
+		}
+		writeJSON(t, w, map[string]any{"access_token": "not-logged", "token_type": "Bearer", "id_token": signedJWT(t, key, claims)})
+	})
+	server = httptest.NewServer(handler)
+	defer server.Close()
+
+	provider, err := NewOIDCProvider(context.Background(), OIDCConfig{
+		Issuer: server.URL, ClientID: "grant-client", ClientSecret: "client-secret",
+		RedirectURL: "https://grant.example.test/login/oidc/callback", UsernameClaim: "preferred_username", RequiredACR: []string{"mfa", "phrh"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	address, err := provider.AuthorizationURL("state", "expected-nonce", "challenge", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorization, err := url.Parse(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := authorization.Query().Get("acr_values"); got != "mfa phrh" {
+		t.Fatalf("acr_values = %q", got)
+	}
+	for _, code := range []string{"mfa", "phrh"} {
+		if _, err := provider.ExchangeAndVerify(context.Background(), code, "verifier", "expected-nonce", time.Now(), false); err != nil {
+			t.Fatalf("acr %s refused: %v", code, err)
+		}
+	}
+	for _, code := range []string{"pwd", "none"} {
+		if _, err := provider.ExchangeAndVerify(context.Background(), code, "verifier", "expected-nonce", time.Now(), false); err == nil {
+			t.Fatalf("acr %s accepted", code)
 		}
 	}
 }
@@ -250,15 +335,15 @@ func TestOIDCProviderCanComeBackAfterStartup(t *testing.T) {
 	defer cancel()
 	provider := startOIDCProvider(ctx, "management_ui", OIDCConfig{Issuer: server.URL, ClientID: "grant-client", ClientSecret: "client-secret",
 		RedirectURL: "https://grant.example.test/login/oidc/callback"}, 10*time.Millisecond)
-	if _, err := provider.AuthorizationURL("state", "nonce", "challenge"); !errors.Is(err, ErrOIDCUnreachable) {
+	if _, err := provider.AuthorizationURL("state", "nonce", "challenge", false); !errors.Is(err, ErrOIDCUnreachable) {
 		t.Fatalf("provider away: %v", err)
 	}
-	if _, err := provider.ExchangeAndVerify(ctx, "code", "verifier", "nonce", time.Now()); !errors.Is(err, ErrOIDCUnreachable) {
+	if _, err := provider.ExchangeAndVerify(ctx, "code", "verifier", "nonce", time.Now(), false); !errors.Is(err, ErrOIDCUnreachable) {
 		t.Fatalf("exchange with the provider away: %v", err)
 	}
 	reachable.Store(true)
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		address, err := provider.AuthorizationURL("state", "nonce", "challenge")
+		address, err := provider.AuthorizationURL("state", "nonce", "challenge", false)
 		if err == nil {
 			if !strings.HasPrefix(address, server.URL+"/authorize?") {
 				t.Fatal("authorization URL:", address)

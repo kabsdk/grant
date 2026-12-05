@@ -83,7 +83,7 @@ func TestOpenAPISchemasMatchResponses(t *testing.T) {
 	}
 	for schema, value := range map[string]interface{}{
 		"User": userJSON{}, "Group": groupJSON{}, "Role": roleJSON{},
-		"UserReference": userRefJSON{}, "NamedReference": namedRefJSON{}, "PathNode": pathNodeJSON{},
+		"Member": memberJSON{}, "LinkEnd": linkEnd{}, "NamedReference": namedRefJSON{}, "PathNode": pathNodeJSON{},
 		"AccessItem": accessJSON{}, "AccessRequest": accessRequestJSON{}, "AuditEvent": historyEventJSON{},
 		"Delegation": delegationJSON{}, "Target": application.Target{}, "Impact": application.Impact{}, "Loss": application.Loss{},
 		"Domain": application.Domain{}, "DomainDetail": application.DomainDetail{}, "DomainOwner": application.DomainOwner{},

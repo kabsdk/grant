@@ -1,0 +1,8 @@
+{{/* Search: the page, and the results the search window reads from #results. */}}
+{{define "search"}}{{template "head" .}}{{$d := .Data}}
+<div class="tb"><div class="tb-t"><h1>Search</h1></div>
+<form class="tb-tools" method="get" action="/search" role="search">{{template "searchfield" (dict "Value" $d.Query "Label" "Search, or ask “dave chat”")}}</form></div>
+<div class="panel pad"><div id="results" class="pal-res">{{range $d.Groups}}<div class="pg">{{.Label}}</div>
+{{range .Items}}<a class="pi" href="{{.URL}}"><span class="pn">{{.Main}}</span><span class="sub">{{.Sub}}</span><span class="kind">{{.Kind}}</span></a>
+{{end}}{{if .More}}<div class="nohit">{{.More}} more; type to narrow.</div>{{end}}{{else}}<div class="nohit">Nothing matches.</div>{{end}}</div></div>
+{{template "foot" .}}{{end}}

@@ -3,7 +3,10 @@ package application
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"grant/internal/change"
 
@@ -27,32 +30,63 @@ type AccessRequest struct {
 	Approvals         int        `json:"approvals"`
 	CreatedAt         time.Time  `json:"created_at"`
 	ResolvedAt        *time.Time `json:"resolved_at"`
-	requesterID       string
-	subjectID         string
+	// Duration is how long it asks for, from the day it is approved: a time
+	// limit's code, or "none" for no end.
+	Duration string `json:"duration"`
+	// KeepLonger asks to keep direct access that has a last day; approving it
+	// moves that day.
+	KeepLonger bool `json:"keep_longer"`
+	// Gives is how long it gives if approved now: the shortest of Duration,
+	// each approver's choice, and the target's time limit.
+	Gives string `json:"-"`
+	// Service is the name of the My account service it was asked through,
+	// "" when asked elsewhere; ServiceOffers says whether it still offers the
+	// role.
+	Service, ServiceDisplayName string `json:"-"`
+	ServiceOffers               bool   `json:"-"`
+	// EndsOn is the last day its approval gave; nil for no end, or while
+	// pending.
+	EndsOn    *time.Time `json:"-"`
+	TimeLimit string     `json:"-"`
+	// HasUntil is the last day of the subject's direct access to the target
+	// now; nil when it has none, or they don't have it directly.
+	HasUntil    *time.Time `json:"-"`
+	requesterID string
+	subjectID   string
 }
 
 type CreateAccessRequest struct {
 	RequesterUserID string
 	// SubjectUsername is who gets the access; empty means the requester.
-	SubjectUsername             string
-	TargetType, TargetName      string
-	Reason                      string
+	SubjectUsername        string
+	TargetType, TargetName string
+	Reason                 string
+	// Duration is how long, from approval: a time limit's code or "none".
+	// Empty asks for the target's time limit, or no end without one.
+	Duration                    string
 	IdempotencyKey, RequestHash string
 	// OfferedBy is the service a request from My account came through; the
 	// role must still be offered there.
 	OfferedBy string
 }
 
+// DecideAccessRequest approves or rejects. Duration is how long an approval
+// gives, which may only shorten what the request gives now; empty keeps it.
+// A rejection needs a reason.
 type DecideAccessRequest struct {
 	RequestID, ApproverUserID, Decision, Reason string
+	Duration                                    string
 }
 
 type ApprovalDecisionRecord struct {
 	ID               string
 	ApproverUsername string
+	ApproverName     string
 	Decision         string
 	Reason           string
-	CreatedAt        time.Time
+	// Duration is how long an approval chose to give.
+	Duration  string
+	CreatedAt time.Time
 }
 
 // claimAccessRequestKey serializes submissions that share an idempotency key.
@@ -77,6 +111,11 @@ func claimAccessRequestKey(ctx context.Context, tx pgx.Tx, requesterID, key, req
 	return existingID, nil
 }
 
+// RequestsPerHour is how many access requests one person may make in an
+// hour, however they ask. Each request emails its approvers, and every
+// email shares one queue with password resets.
+const RequestsPerHour = 30
+
 func (s *Service) CreateAccessRequest(ctx context.Context, cmd CreateAccessRequest) (AccessRequest, bool, error) {
 	if cmd.TargetType != "role" && cmd.TargetType != "group" {
 		return AccessRequest{}, false, &AppError{Kind: KindValidation, Field: "target", Message: "target type must be role or group"}
@@ -93,6 +132,12 @@ func (s *Service) CreateAccessRequest(ctx context.Context, cmd CreateAccessReque
 		return AccessRequest{}, false, &AppError{Kind: KindValidation, Field: "Idempotency-Key", Message: "an idempotency key is required"}
 	}
 	cmd.Reason = clean(cmd.Reason)
+	if utf8.RuneCountInString(cmd.Reason) > 500 {
+		return AccessRequest{}, false, &AppError{Kind: KindValidation, Field: "reason", Message: "keep the reason under 500 characters"}
+	}
+	if cmd.Duration != "" && !validDuration(cmd.Duration) {
+		return AccessRequest{}, false, &AppError{Kind: KindValidation, Field: "duration", Message: "duration must be 1w, 1m, 3m, 6m, 1y or none"}
+	}
 	var out AccessRequest
 	replayed := false
 	err := s.transact(ctx, func(tx pgx.Tx) error {
@@ -112,6 +157,17 @@ func (s *Service) CreateAccessRequest(ctx context.Context, cmd CreateAccessReque
 		if requesterStatus != "active" {
 			return &AppError{Kind: KindForbidden, Message: "the requester must be active"}
 		}
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('grant:access-requests-by:'||$1,0))`, cmd.RequesterUserID); err != nil {
+			return err
+		}
+		var recent int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM access_requests WHERE requester_user_id=$1 AND created_at>clock_timestamp()-interval '1 hour'`,
+			cmd.RequesterUserID).Scan(&recent); err != nil {
+			return err
+		}
+		if recent >= RequestsPerHour {
+			return &AppError{Kind: KindRateLimited, Message: fmt.Sprintf("%s made %d requests in the last hour; try again later", requesterName, RequestsPerHour)}
+		}
 		subject := cmd.SubjectUsername
 		if subject == "" {
 			subject = requesterName
@@ -129,11 +185,11 @@ func (s *Service) CreateAccessRequest(ctx context.Context, cmd CreateAccessReque
 		if cmd.TargetType == "role" {
 			table, relation, column = "roles", "user_role_assignments", "role_id"
 		}
-		var targetID, targetStatus string
+		var targetID, targetStatus, limit string
 		var requestable bool
 		var approvals int
-		err = tx.QueryRow(ctx, `SELECT id::text,status,requestable,approvals_required FROM `+table+` WHERE name=$1 FOR SHARE`, cmd.TargetName).
-			Scan(&targetID, &targetStatus, &requestable, &approvals)
+		err = tx.QueryRow(ctx, `SELECT id::text,status,requestable,approvals_required,COALESCE(time_limit,'') FROM `+table+` WHERE name=$1 FOR SHARE`, cmd.TargetName).
+			Scan(&targetID, &targetStatus, &requestable, &approvals, &limit)
 		if err != nil {
 			return scanNotFound(err, cmd.TargetType+" "+cmd.TargetName)
 		}
@@ -142,6 +198,15 @@ func (s *Service) CreateAccessRequest(ctx context.Context, cmd CreateAccessReque
 		}
 		if !requestable {
 			return &AppError{Kind: KindConflict, Field: "target", Message: cmd.TargetName + " can't be requested"}
+		}
+		duration := cmd.Duration
+		switch {
+		case duration == "" && limit != "":
+			duration = limit
+		case duration == "":
+			duration = "none"
+		case limit != "" && durationRank(duration) > LimitRank(limit):
+			return &AppError{Kind: KindValidation, Field: "duration", Message: cmd.TargetName + " is given for " + LimitLabel(limit) + " at most"}
 		}
 		if cmd.OfferedBy != "" {
 			err := tx.QueryRow(ctx, `SELECT service.id::text FROM services service
@@ -158,20 +223,27 @@ func (s *Service) CreateAccessRequest(ctx context.Context, cmd CreateAccessReque
 				return databaseError(err, "service")
 			}
 		}
-		var has bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM `+relation+` WHERE user_id=$1 AND `+column+`=$2 AND ended_at IS NULL)`,
-			subjectID, targetID).Scan(&has); err != nil {
+		// Direct access with a last day can be kept longer; with none, there
+		// is nothing to ask for.
+		var current *time.Time
+		err = tx.QueryRow(ctx, `SELECT ends_on FROM `+relation+` WHERE user_id=$1 AND `+column+`=$2 AND ended_at IS NULL`,
+			subjectID, targetID).Scan(&current)
+		keep := err == nil
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if has {
-			return &AppError{Kind: KindConflict, Field: "target", Message: subject + " already has " + cmd.TargetName}
+		if keep && current == nil {
+			return &AppError{Kind: KindConflict, Field: "target", Message: subject + " already has " + cmd.TargetName + ", with no end"}
+		}
+		if keep && !EndsLater(DurationEnd(duration, Today()), current) {
+			return &AppError{Kind: KindValidation, Field: "duration", Message: subject + " has " + cmd.TargetName + " until " + dayText(current) + " already; ask for longer"}
 		}
 		var id string
 		err = tx.QueryRow(ctx, `INSERT INTO access_requests(requester_user_id,subject_user_id,target_role_id,target_group_id,
-			reason,status,idempotency_key,request_hash,approvals_required)
-			VALUES($1,$2,CASE WHEN $3='role' THEN $4::uuid END,CASE WHEN $3='group' THEN $4::uuid END,$5,'pending',$6,$7,$8)
+			reason,status,idempotency_key,request_hash,approvals_required,duration,service_id,keep_longer)
+			VALUES($1,$2,CASE WHEN $3='role' THEN $4::uuid END,CASE WHEN $3='group' THEN $4::uuid END,$5,'pending',$6,$7,$8,$9,NULLIF($10,'')::uuid,$11)
 			RETURNING id::text`, cmd.RequesterUserID, subjectID, cmd.TargetType, targetID, cmd.Reason,
-			cmd.IdempotencyKey, cmd.RequestHash, approvals).Scan(&id)
+			cmd.IdempotencyKey, cmd.RequestHash, approvals, duration, cmd.OfferedBy, keep).Scan(&id)
 		var pgErr interface{ SQLState() string }
 		if errors.As(err, &pgErr) && pgErr.SQLState() == "23505" {
 			return &AppError{Kind: KindConflict, Field: "target", Message: "a request for " + subject + " to get " + cmd.TargetName + " is already pending"}
@@ -179,11 +251,17 @@ func (s *Service) CreateAccessRequest(ctx context.Context, cmd CreateAccessReque
 		if err != nil {
 			return databaseError(err, "access request")
 		}
-		if err := s.recordGeneric(ctx, tx, "access_request.created", map[string]string{"access_request_id": id}); err != nil {
+		created := map[string]string{"access_request_id": id, "duration": duration}
+		if keep {
+			created["keep_longer"] = "true"
+		}
+		if err := s.recordGeneric(ctx, tx, "access_request.created", created); err != nil {
 			return err
 		}
-		out, err = loadAccessRequest(ctx, tx, id)
-		return err
+		if out, err = loadAccessRequest(ctx, tx, id); err != nil {
+			return err
+		}
+		return s.mailApprovers(ctx, tx, out)
 	})
 	return out, replayed, err
 }
@@ -192,18 +270,47 @@ const accessRequestColumns = `request.id::text,requester.username,subject.userna
 	CASE WHEN request.target_role_id IS NOT NULL THEN 'role' ELSE 'group' END,
 	COALESCE(role.name,grp.name),COALESCE(role.id,grp.id)::text,request.reason,request.status,request.approvals_required,
 	(SELECT count(*) FROM approval_decisions decision WHERE decision.access_request_id=request.id AND decision.decision='approve'),
-	request.created_at,request.resolved_at,request.requester_user_id::text,request.subject_user_id::text`
+	request.created_at,request.resolved_at,request.requester_user_id::text,request.subject_user_id::text,
+	request.duration,request.keep_longer,COALESCE(service.name,''),COALESCE(service.display_name,''),
+	EXISTS (SELECT 1 FROM service_roles offered JOIN services still ON still.id=offered.service_id AND still.status='active'
+		WHERE offered.service_id=request.service_id AND offered.role_id=request.target_role_id),
+	request.ends_on,COALESCE(role.time_limit,grp.time_limit,''),
+	ARRAY(SELECT decision.duration FROM approval_decisions decision WHERE decision.access_request_id=request.id AND decision.decision='approve' AND decision.duration IS NOT NULL),
+	CASE WHEN request.target_role_id IS NOT NULL
+		THEN (SELECT link.ends_on FROM user_role_assignments link WHERE link.user_id=request.subject_user_id AND link.role_id=request.target_role_id AND link.ended_at IS NULL)
+		ELSE (SELECT link.ends_on FROM user_group_memberships link WHERE link.user_id=request.subject_user_id AND link.group_id=request.target_group_id AND link.ended_at IS NULL) END`
 
 const accessRequestJoins = ` FROM access_requests request
 	JOIN users requester ON requester.id=request.requester_user_id
 	JOIN users subject ON subject.id=request.subject_user_id
 	LEFT JOIN roles role ON role.id=request.target_role_id
-	LEFT JOIN groups grp ON grp.id=request.target_group_id`
+	LEFT JOIN groups grp ON grp.id=request.target_group_id
+	LEFT JOIN services service ON service.id=request.service_id`
+
+// requestScan scans accessRequestColumns into r, then the extra columns.
+// finish works out Gives once the row is read.
+func requestScan(r *AccessRequest, chosen *[]string, extra ...any) []any {
+	return append([]any{&r.ID, &r.RequesterUsername, &r.SubjectUsername, &r.Target.Type, &r.Target.Name, &r.Target.UID,
+		&r.Reason, &r.Status, &r.ApprovalsRequired, &r.Approvals, &r.CreatedAt, &r.ResolvedAt, &r.requesterID, &r.subjectID,
+		&r.Duration, &r.KeepLonger, &r.Service, &r.ServiceDisplayName, &r.ServiceOffers, &r.EndsOn, &r.TimeLimit, chosen, &r.HasUntil}, extra...)
+}
+
+// finish sets Gives: the shortest of what was asked, each approval and the
+// time limit.
+func (r *AccessRequest) finish(chosen []string) {
+	r.Gives = r.Duration
+	for _, d := range append(chosen, r.TimeLimit) {
+		if d != "" {
+			r.Gives = shorterDuration(r.Gives, d)
+		}
+	}
+}
 
 func scanAccessRequest(row pgx.Row) (AccessRequest, error) {
 	var r AccessRequest
-	err := row.Scan(&r.ID, &r.RequesterUsername, &r.SubjectUsername, &r.Target.Type, &r.Target.Name, &r.Target.UID,
-		&r.Reason, &r.Status, &r.ApprovalsRequired, &r.Approvals, &r.CreatedAt, &r.ResolvedAt, &r.requesterID, &r.subjectID)
+	var chosen []string
+	err := row.Scan(requestScan(&r, &chosen)...)
+	r.finish(chosen)
 	return r, err
 }
 
@@ -322,7 +429,8 @@ func (s *Service) ListVisibleAccessRequestsPage(ctx context.Context, userID stri
 }
 
 func (s *Service) ListApprovalDecisions(ctx context.Context, requestID string) ([]ApprovalDecisionRecord, error) {
-	rows, err := s.pool.Query(ctx, `SELECT decision.id::text,approver.username,decision.decision,decision.reason,decision.created_at
+	rows, err := s.pool.Query(ctx, `SELECT decision.id::text,approver.username,approver.display_name,decision.decision,decision.reason,
+		COALESCE(decision.duration,''),decision.created_at
 		FROM approval_decisions decision JOIN users approver ON approver.id=decision.approver_user_id
 		WHERE decision.access_request_id=$1 ORDER BY decision.created_at,decision.id`, requestID)
 	if err != nil {
@@ -330,7 +438,7 @@ func (s *Service) ListApprovalDecisions(ctx context.Context, requestID string) (
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ApprovalDecisionRecord, error) {
 		var d ApprovalDecisionRecord
-		return d, row.Scan(&d.ID, &d.ApproverUsername, &d.Decision, &d.Reason, &d.CreatedAt)
+		return d, row.Scan(&d.ID, &d.ApproverUsername, &d.ApproverName, &d.Decision, &d.Reason, &d.Duration, &d.CreatedAt)
 	})
 }
 
@@ -341,6 +449,16 @@ func (s *Service) DecideAccessRequest(ctx context.Context, cmd DecideAccessReque
 		return AccessRequest{}, false, &AppError{Kind: KindValidation, Field: "decision", Message: "decision must be approve or reject"}
 	}
 	cmd.Reason = clean(cmd.Reason)
+	switch {
+	case cmd.Decision == "reject" && cmd.Reason == "":
+		return AccessRequest{}, false, &AppError{Kind: KindValidation, Field: "reason", Message: "say why, so they know what to do instead"}
+	case utf8.RuneCountInString(cmd.Reason) > 500:
+		return AccessRequest{}, false, &AppError{Kind: KindValidation, Field: "reason", Message: "keep the reason under 500 characters"}
+	case cmd.Decision == "reject" && cmd.Duration != "":
+		return AccessRequest{}, false, &AppError{Kind: KindValidation, Field: "duration", Message: "a rejection gives nothing, so it has no duration"}
+	case cmd.Duration != "" && !validDuration(cmd.Duration):
+		return AccessRequest{}, false, &AppError{Kind: KindValidation, Field: "duration", Message: "duration must be 1w, 1m, 3m, 6m, 1y or none"}
+	}
 	var out AccessRequest
 	changed := false
 	err := s.transact(ctx, func(tx pgx.Tx) error {
@@ -378,10 +496,22 @@ func (s *Service) DecideAccessRequest(ctx context.Context, cmd DecideAccessReque
 		if !ok {
 			return &AppError{Kind: KindForbidden, Message: "you may not approve requests for " + request.Target.Name}
 		}
+		// An approver may shorten what the request gives, never lengthen it.
+		var duration *string
+		if cmd.Decision == "approve" {
+			chosen := cmd.Duration
+			if chosen == "" {
+				chosen = request.Gives
+			}
+			if durationRank(chosen) > durationRank(request.Gives) {
+				return &AppError{Kind: KindValidation, Field: "duration", Message: "you can shorten it, not lengthen it: " + strings.ToLower(DurationLabel(request.Gives)) + " at most"}
+			}
+			duration = &chosen
+		}
 		var decisionID string
-		err = tx.QueryRow(ctx, `INSERT INTO approval_decisions(access_request_id,approver_user_id,decision,reason)
-			VALUES($1,$2,$3,$4) ON CONFLICT (access_request_id,approver_user_id) DO NOTHING RETURNING id::text`,
-			request.ID, cmd.ApproverUserID, cmd.Decision, cmd.Reason).Scan(&decisionID)
+		err = tx.QueryRow(ctx, `INSERT INTO approval_decisions(access_request_id,approver_user_id,decision,reason,duration)
+			VALUES($1,$2,$3,$4,$5) ON CONFLICT (access_request_id,approver_user_id) DO NOTHING RETURNING id::text`,
+			request.ID, cmd.ApproverUserID, cmd.Decision, cmd.Reason, duration).Scan(&decisionID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return &AppError{Kind: KindConflict, Message: "you already decided this request"}
 		}
@@ -389,8 +519,13 @@ func (s *Service) DecideAccessRequest(ctx context.Context, cmd DecideAccessReque
 			return databaseError(err, "decision")
 		}
 		changed = true
-		if err := s.recordGeneric(ctx, tx, "approval_decision.recorded", map[string]string{
-			"access_request_id": request.ID, "decision": cmd.Decision}); err != nil {
+		data := map[string]string{"access_request_id": request.ID, "decision": cmd.Decision}
+		if duration != nil {
+			data["duration"], data["asked"] = *duration, request.Duration
+		} else {
+			data["reason"] = cmd.Reason
+		}
+		if err := s.recordGeneric(ctx, tx, "approval_decision.recorded", data); err != nil {
 			return err
 		}
 		if cmd.Decision == "reject" {
@@ -401,12 +536,18 @@ func (s *Service) DecideAccessRequest(ctx context.Context, cmd DecideAccessReque
 				return err
 			}
 		} else if request.Approvals+1 >= request.ApprovalsRequired {
+			// Reloaded, so that what it gives counts this approval.
+			if request, err = loadAccessRequest(ctx, tx, request.ID); err != nil {
+				return err
+			}
 			if err := s.activateAccessRequest(ctx, tx, request); err != nil {
 				return err
 			}
 		}
-		out, err = loadAccessRequest(ctx, tx, request.ID)
-		return err
+		if out, err = loadAccessRequest(ctx, tx, request.ID); err != nil || out.Status == "pending" {
+			return err
+		}
+		return s.mailDecision(ctx, tx, out)
 	})
 	return out, changed, err
 }
@@ -418,8 +559,8 @@ func (s *Service) activateAccessRequest(ctx context.Context, tx pgx.Tx, request 
 	if request.Target.Type == "role" {
 		table, relation, column, event = "roles", "user_role_assignments", "role_id", "role_assignment"
 	}
-	var targetStatus, subjectStatus string
-	if err := tx.QueryRow(ctx, `SELECT status FROM `+table+` WHERE id=$1 FOR SHARE`, request.Target.UID).Scan(&targetStatus); err != nil {
+	var targetStatus, subjectStatus, limit string
+	if err := tx.QueryRow(ctx, `SELECT status,COALESCE(time_limit,'') FROM `+table+` WHERE id=$1 FOR SHARE`, request.Target.UID).Scan(&targetStatus, &limit); err != nil {
 		return err
 	}
 	if err := tx.QueryRow(ctx, `SELECT status FROM users WHERE id=$1 FOR SHARE`, request.subjectID).Scan(&subjectStatus); err != nil {
@@ -428,23 +569,56 @@ func (s *Service) activateAccessRequest(ctx context.Context, tx pgx.Tx, request 
 	if targetStatus != "active" || subjectStatus != "active" {
 		return &AppError{Kind: KindConflict, Message: "the user or the " + request.Target.Type + " is no longer active"}
 	}
+	// What it gives counts from the approval, within the time limit, which
+	// may have shortened since it was asked.
+	gives := request.Gives
+	if limit != "" {
+		gives = shorterDuration(gives, limit)
+	}
+	endsOn := DurationEnd(gives, Today())
 	var relationshipID string
-	err := tx.QueryRow(ctx, `INSERT INTO `+relation+`(user_id,`+column+`,access_request_id) VALUES($1,$2,$3)
+	err := tx.QueryRow(ctx, `INSERT INTO `+relation+`(user_id,`+column+`,access_request_id,ends_on,end_set_at,created_by)
+		VALUES($1,$2,$3,$4::date,CASE WHEN $4::date IS NULL THEN NULL ELSE transaction_timestamp() END,NULLIF($5,'')::uuid)
 		ON CONFLICT (user_id,`+column+`) WHERE ended_at IS NULL DO NOTHING RETURNING id::text`,
-		request.subjectID, request.Target.UID, request.ID).Scan(&relationshipID)
+		request.subjectID, request.Target.UID, request.ID, endsOn, change.Actor(ctx)).Scan(&relationshipID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return databaseError(err, "relationship")
 	}
-	if _, err := tx.Exec(ctx, `UPDATE access_requests SET status='approved',resolved_at=transaction_timestamp() WHERE id=$1`, request.ID); err != nil {
+	// Access they have already keeps its last day, unless the request
+	// gives a later one: keeping it longer never shortens it.
+	var moved map[string]string
+	if relationshipID == "" {
+		var id string
+		var current *time.Time
+		if err := tx.QueryRow(ctx, `SELECT id::text,ends_on FROM `+relation+` WHERE user_id=$1 AND `+column+`=$2 AND ended_at IS NULL FOR UPDATE`,
+			request.subjectID, request.Target.UID).Scan(&id, &current); err != nil {
+			return databaseError(err, "relationship")
+		}
+		if current != nil && EndsLater(endsOn, current) {
+			if _, err := tx.Exec(ctx, `UPDATE `+relation+` SET ends_on=$2,end_set_at=CASE WHEN $2::date IS NULL THEN NULL ELSE transaction_timestamp() END WHERE id=$1`,
+				id, endsOn); err != nil {
+				return err
+			}
+			moved = map[string]string{"user_id": request.subjectID, column: request.Target.UID, "relationship_id": id,
+				"ends_on": dayText(endsOn), "previous": dayText(current), "access_request_id": request.ID}
+		} else {
+			endsOn = current
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE access_requests SET status='approved',resolved_at=transaction_timestamp(),ends_on=$2 WHERE id=$1`, request.ID, endsOn); err != nil {
 		return err
 	}
-	if err := s.recordGeneric(ctx, tx, "access_request.approved", map[string]string{"access_request_id": request.ID}); err != nil {
+	if err := s.recordGeneric(ctx, tx, "access_request.approved", map[string]string{"access_request_id": request.ID, "ends_on": dayText(endsOn)}); err != nil {
 		return err
+	}
+	if moved != nil {
+		return s.recordGeneric(ctx, tx, event+".end_changed", moved)
 	}
 	if relationshipID == "" {
 		return nil
 	}
-	return s.record(ctx, tx, event+".added", map[string]string{"user_id": request.subjectID, column: request.Target.UID, "relationship_id": relationshipID})
+	return s.record(ctx, tx, event+".added", map[string]string{"user_id": request.subjectID, column: request.Target.UID, "relationship_id": relationshipID,
+		"ends_on": dayText(endsOn)})
 }
 
 // CancelAccessRequest withdraws a pending request. The requester and anyone

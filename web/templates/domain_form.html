@@ -1,9 +1,14 @@
-{{define "domain_form"}}{{template "head" .}}
-<h1>Create domain</h1><form method="post">{{template "csrf" .}}
-<label for="parent">Inside</label><select id="parent" name="parent">{{range .Data.Domains}}<option value="{{.Path}}" {{if eq $.Data.Parent .Path}}selected{{end}}>{{displayPath .Path}}</option>{{end}}</select>
-<label for="name">Name</label><input id="name" name="name" value="{{.Data.Name}}" placeholder="kubernetes" required maxlength="63" pattern="[a-z0-9][a-z0-9._\-]{0,62}" autocomplete="off" aria-describedby="name-help"><p id="name-help" class="muted-text">Lowercase. It must be unique among the domains next to it.</p>
-<label for="display_name">Display name</label><input id="display_name" name="display_name" value="{{.Data.DisplayName}}" required>
-<label for="description">Description</label><textarea id="description" name="description">{{.Data.Description}}</textarea>
-<label for="owners">Owners (optional)</label><input id="owners" name="owners" value="{{.Data.Owners}}" placeholder="alice, bob" autocomplete="off" aria-describedby="owners-help"><p id="owners-help" class="muted-text">Usernames. Owners run this domain and everything below it. Without owners, the owners above run it.</p>
-<div class="actions"><button type="submit">Create domain</button><a href="/domains">Cancel</a></div></form>
+{{/* Creating a domain, or changing how one is shown. */}}
+{{define "domain_form"}}{{template "head" .}}{{$d := .Data}}
+{{if $d.ID}}{{template "taskhead" (dict "URL" (printf "/domains/%s" $d.ID) "Label" $d.Title "Title" (printf "Edit %s" $d.Title))}}
+{{else}}<div class="tb"><div class="tb-t"><h1>Create domain</h1></div></div>{{end}}
+<div class="panel pad"><form class="form" method="post">{{template "csrf" .}}
+{{if $d.ID}}<input type="hidden" name="revision" value="{{$d.Revision}}">
+<span class="l">Name</span><div class="ro"><code>{{$d.Path}}</code><div class="hint">A domain's name and place never change.</div></div>
+{{else}}<label class="l" for="parent">Inside</label><div><select id="parent" name="parent">{{range $d.Domains}}<option value="{{.Path}}"{{if eq $d.Parent .Path}} selected{{end}}>{{indent .Path}}{{.DisplayName}}</option>{{end}}</select></div>
+<label class="l" for="name">Name</label><div><input type="text" id="name" name="name" value="{{$d.Name}}" placeholder="kubernetes" required maxlength="63" pattern="[a-z0-9][a-z0-9._\-]{0,62}" autocomplete="off"><div class="hint">Lowercase. Unique among the domains next to it. It never changes.</div></div>{{end}}
+<label class="l" for="display_name">Display name</label><div><input type="text" id="display_name" name="display_name" value="{{$d.DisplayName}}" placeholder="Kubernetes" required{{if $d.ID}} autofocus{{end}}></div>
+<label class="l" for="description">Description</label><div><textarea id="description" name="description" rows="3">{{$d.Description}}</textarea></div>
+{{if not $d.ID}}<label class="l" for="owners">Owners</label><div><input type="text" id="owners" name="owners" value="{{$d.Owners}}" placeholder="alice, bob" autocomplete="off"><div class="hint">Optional. Owners run this domain and everything below it. Without owners, the owners above run it.</div></div>{{end}}
+<span></span><div class="formacts"><button class="primary">{{if $d.ID}}Save{{else}}Create domain{{end}}</button><a class="button" href="{{if $d.ID}}/domains/{{$d.ID}}{{else}}/domains{{end}}">Cancel</a></div></form></div>
 {{template "foot" .}}{{end}}

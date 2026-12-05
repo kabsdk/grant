@@ -8,6 +8,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// PasswordsSinceRetirement are the passwords u chose through Grant that its
+// directory entry still has: retiring someone deletes their entry, password
+// and all.
+const PasswordsSinceRetirement = `FROM person_password_operations operation WHERE operation.user_id=u.id
+			AND (operation.state='succeeded' OR (operation.state='resolved' AND operation.resolution_evidence='directory_completed'))
+			AND operation.completed_at>COALESCE((SELECT max(event.occurred_at) FROM audit_event_entities entity
+				JOIN audit_events event ON event.id=entity.audit_event_id
+				WHERE entity.entity_type='user' AND entity.entity_id=u.id AND event.event_type='user.retired'),'-infinity')`
+
 type WriteOutcome string
 
 // errNotClaimed means the write is no longer in flight, for example because

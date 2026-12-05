@@ -19,7 +19,7 @@ func (s *Service) ListRoleAssignments(ctx context.Context, roleName string, page
 }
 
 func (s *Service) listUserLinks(ctx context.Context, table, parentColumn, parentID string, page Page) (PageResult[DirectRelation], error) {
-	rows, err := s.pool.Query(ctx, `SELECT rel.id::text,u.id::text,u.username
+	rows, err := s.pool.Query(ctx, `SELECT rel.id::text,u.id::text,u.username,rel.ends_on
 		FROM `+table+` rel JOIN users u ON u.id=rel.user_id
 		WHERE rel.`+parentColumn+`=$1 AND rel.ended_at IS NULL AND u.username>$2
 		ORDER BY u.username LIMIT $3`, parentID, page.After, page.Limit+1)
@@ -30,7 +30,7 @@ func (s *Service) listUserLinks(ctx context.Context, table, parentColumn, parent
 	result := PageResult[DirectRelation]{Values: make([]DirectRelation, 0, page.Limit)}
 	for rows.Next() {
 		var value DirectRelation
-		if err := rows.Scan(&value.ID, &value.OtherID, &value.OtherName); err != nil {
+		if err := rows.Scan(&value.ID, &value.OtherID, &value.OtherName, &value.EndsOn); err != nil {
 			return result, err
 		}
 		result.Values = append(result.Values, value)

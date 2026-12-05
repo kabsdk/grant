@@ -7,7 +7,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"grant/internal/clock"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +26,8 @@ const (
 	credentialBuiltin = "builtin_password"
 	credentialLDAP    = "ldap_password"
 	credentialOIDC    = "oidc"
+	// credentialWebSession is how a Management session's changes name it.
+	credentialWebSession = "web_session"
 
 	oidcAttemptLifetime = 10 * time.Minute
 )
@@ -39,16 +43,21 @@ type OIDCIdentity struct {
 	Issuer   string
 	Subject  string
 	Username string
+	// Fresh is set when the provider proved the person signed in during
+	// this attempt, rather than reusing an earlier sign-in.
+	Fresh bool
 }
 
 // OIDCIdentityProvider performs discovery, authorization URL construction,
 // code exchange, and ID-token verification. It never decides what a Grant
 // user may do.
 type OIDCIdentityProvider interface {
-	// AuthorizationURL fails while the provider hasn't been reached.
-	AuthorizationURL(state, nonce, codeChallenge string) (string, error)
-	// ExchangeAndVerify redeems a code for the attempt begun at the time given.
-	ExchangeAndVerify(ctx context.Context, code, verifier, nonce string, startedAt time.Time) (OIDCIdentity, error)
+	// AuthorizationURL fails while the provider hasn't been reached. fresh
+	// asks the provider to sign the person in again, whatever it remembers.
+	AuthorizationURL(state, nonce, codeChallenge string, fresh bool) (string, error)
+	// ExchangeAndVerify redeems a code for the attempt begun at the time
+	// given; fresh refuses an earlier sign-in the provider reused.
+	ExchangeAndVerify(ctx context.Context, code, verifier, nonce string, startedAt time.Time, fresh bool) (OIDCIdentity, error)
 }
 
 // OIDCSignIn sends the browser to the provider. The site must tie State to that
@@ -147,162 +156,259 @@ func (s *Service) ConfigureSignIn(ctx context.Context, method string, ldapPasswo
 	return err
 }
 
-// LoginPassword is the normal password-form boundary. It is LDAP-only and
-// deliberately refuses the recovery administrator, whose password is
-// accepted only by LoginBreakGlass and /login/break-glass.
-func (s *Service) LoginPassword(ctx context.Context, username, password string) (WebSession, error) {
+// PasswordAttempt is one try at one of management's password forms.
+type PasswordAttempt struct {
+	Username, Password string
+	// Address is the visitor's address, read behind
+	// management_ui.trusted_proxies; empty when it isn't known.
+	Address string
+	// KnownBrowser is the token the browser kept from an earlier sign-in,
+	// or empty.
+	KnownBrowser string
+	// confirm is the session whose person is confirming it's still them,
+	// instead of signing in.
+	confirm string
+}
+
+// SignIn is the normal password form. It is LDAP-only and deliberately
+// refuses the recovery administrator, whose password is accepted only by
+// SignInBreakGlass and /login/break-glass.
+func (s *Service) SignIn(ctx context.Context, attempt PasswordAttempt) (WebSession, error) {
+	ctx = WithVisitor(ctx, attempt.Address)
 	// Usernames are lowercase, so "Alice" signs in as alice.
-	username = strings.ToLower(strings.TrimSpace(username))
+	attempt.Username = strings.ToLower(strings.TrimSpace(attempt.Username))
 	// Neither refusal looks at a password, so neither counts as an attempt:
 	// otherwise this form could lock the recovery account without one guess.
-	if username == BreakGlassUsername {
-		return s.failedPasswordSignIn(ctx, credentialBuiltin, username, false)
+	if attempt.Username == BreakGlassUsername || s.signInMethod != SignInLDAP {
+		return s.failedPasswordSignIn(ctx, credentialBuiltin, attempt.Username, false)
 	}
-	if s.signInMethod != SignInLDAP {
-		return s.failedPasswordSignIn(ctx, credentialBuiltin, username, false)
-	}
-	return s.LoginLDAP(ctx, username, password)
+	return s.loginLDAP(ctx, attempt)
 }
 
-// LoginBreakGlass deliberately accepts only the reserved administrator.
-func (s *Service) LoginBreakGlass(ctx context.Context, username, password string) (WebSession, error) {
-	return s.LoginBuiltin(ctx, username, password)
+// SignInBreakGlass is the recovery form. Its attempts are counted for the
+// visitor's address, so wrong guesses from elsewhere cannot keep the
+// administrator out of it.
+func (s *Service) SignInBreakGlass(ctx context.Context, attempt PasswordAttempt) (WebSession, error) {
+	return s.loginBuiltin(WithVisitor(ctx, attempt.Address), attempt)
 }
-
-// LoginBreakGlassFrom is LoginBreakGlass for a visitor at address. Attempts
-// are then counted for that address alone, so wrong guesses from elsewhere
-// cannot keep the administrator out of the recovery form.
-func (s *Service) LoginBreakGlassFrom(ctx context.Context, address, username, password string) (WebSession, error) {
-	return s.loginBuiltin(ctx, address, username, password)
-}
-
-// ldapSignInBudget bounds the directory's part of a sign-in. The person's
-// password lease holds a pooled database connection meanwhile, so a slow
-// directory must not hold it for long.
-const ldapSignInBudget = 5 * time.Second
 
 // transactor runs a transaction: on the pool, or on a connection a sign-in
 // already holds.
 type transactor func(context.Context, func(pgx.Tx) error) error
 
-func (s *Service) LoginLDAP(ctx context.Context, username, password string) (WebSession, error) {
-	username = strings.TrimSpace(username)
+// leaseTransactor runs transactions on a lease's connection. The lease
+// keeps one pooled connection until a sign-in is over, so the rest of it
+// runs there: taking a second one while holding the first let a pool's
+// worth of simultaneous sign-ins wait for each other forever.
+func leaseTransactor(lease *accountstate.Lease) transactor {
+	return func(ctx context.Context, fn func(pgx.Tx) error) error {
+		return lease.Transact(ctx, func(_ context.Context, tx pgx.Tx) error { return fn(tx) })
+	}
+}
+
+// errSignInUnavailable is what a sign-in says when the directory can't
+// check the password: nothing is counted, and trying again later works.
+var errSignInUnavailable = &AppError{Kind: KindUnavailable, Message: "Sign-in isn't available right now: Grant can't reach the directory. Try again in a few minutes."}
+
+// loginLDAP checks a directory password. Attempts at one name run one at a
+// time inside a lease, which also holds off a password write meanwhile; the
+// name's lock and its known browsers are accountstate's, under management's
+// own keys, apart from My account's.
+func (s *Service) loginLDAP(ctx context.Context, attempt PasswordAttempt) (WebSession, error) {
+	username := strings.TrimSpace(attempt.Username)
 	identifier := loginIdentifierDigest(username)
 	if s.signInMethod != SignInLDAP || s.ldapPassword == nil {
-		log.Printf("LDAP sign-in for %q refused: LDAP sign-in is not configured", username)
+		log.Printf("LDAP sign-in refused: LDAP sign-in is not configured")
 		return s.failedSignIn(ctx, credentialLDAP, identifier, false)
 	}
 	// Empty passwords never cross the protocol boundary. LDAP calls these
 	// unauthenticated binds and some servers answer them successfully.
-	if password == "" {
-		log.Printf("LDAP sign-in for %q refused: password is empty", username)
+	if attempt.Password == "" {
 		return s.failedSignIn(ctx, credentialLDAP, identifier, false)
 	}
-	admitted, err := s.admitSignInAttempt(ctx, identifier)
-	if err != nil {
+	if err := s.admitAddress(ctx, attempt.Address); err != nil {
 		return WebSession{}, err
-	}
-	if !admitted {
-		log.Printf("LDAP sign-in for %q refused: login identifier is locked", username)
-		return s.failedSignIn(ctx, credentialLDAP, identifier, false)
 	}
 
 	var principal Principal
 	var status, kind string
 	var snapshot accountstate.State
-	err = s.pool.QueryRow(ctx, `SELECT u.id::text,username,status,kind,security.credential_version,
+	err := s.pool.QueryRow(ctx, `SELECT u.id::text,username,status,kind,security.credential_version,
 		security.lifecycle_version,configuration.revision FROM users u
 		JOIN account_security_state security ON security.user_id=u.id CROSS JOIN account_sign_in_state configuration
 		WHERE username=$1`, username).
 		Scan(&principal.UserID, &principal.Username, &status, &kind, &snapshot.CredentialVersion, &snapshot.LifecycleVersion, &snapshot.SignInRevision)
-	eligible := err == nil && status == "active" && kind == UserKindPerson && principal.Username != BreakGlassUsername
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return WebSession{}, err
 	}
-	// Hold the writer's exclusion across verification and session issuance.
-	// Otherwise an old-password bind during a claimed LDAP write could create
-	// a new session carrying the already-incremented credential version.
-	var transact transactor = s.transact
+	found := err == nil
+	eligible := found && status == "active" && kind == UserKindPerson && principal.Username != BreakGlassUsername
+	// What people type in the username field is sometimes a password, so
+	// the log names only usernames that are Grant users'.
+	who := "an unknown username"
+	if found {
+		who = strconv.Quote(username)
+	}
+	// An eligible person's lease also holds off a password write, so an
+	// old-password bind during a claimed LDAP write can't create a session
+	// carrying the already-incremented credential version. Any other name
+	// takes an equivalent lease, so it costs the same and timing doesn't
+	// tell which names exist.
+	var lease *accountstate.Lease
 	if eligible {
-		lease, lockErr := accountstate.AcquirePassword(ctx, s.pool, principal.UserID)
-		if lockErr != nil {
-			return WebSession{}, lockErr
+		lease, err = accountstate.AcquirePassword(ctx, s.pool, principal.UserID)
+	} else {
+		lease, err = accountstate.AcquireSignIn(ctx, s.pool, identifier)
+	}
+	if err != nil {
+		return WebSession{}, err
+	}
+	defer lease.Close()
+	transact := leaseTransactor(lease)
+	browser := browserDigest(attempt.KnownBrowser)
+	var blocked, known bool
+	var lockedUntil time.Time
+	if err := lease.Transact(ctx, func(txCtx context.Context, tx pgx.Tx) error {
+		var err error
+		if lockedUntil, err = accountstate.LockedUntil(txCtx, tx, identifier); err != nil || !eligible {
+			return err
 		}
-		defer lease.Close()
-		// The lease keeps one pooled connection until this sign-in is over,
-		// so the rest of it runs on that connection. Taking a second one
-		// while holding the first let a pool's worth of simultaneous
-		// sign-ins wait for each other forever.
-		transact = func(ctx context.Context, fn func(pgx.Tx) error) error {
-			return lease.Transact(ctx, func(_ context.Context, tx pgx.Tx) error { return fn(tx) })
+		if err := tx.QueryRow(txCtx, `SELECT EXISTS(SELECT 1 FROM person_password_operations
+			WHERE user_id=$1 AND state='claimed')`, principal.UserID).Scan(&blocked); err != nil {
+			return err
 		}
-		var blocked bool
-		if err := lease.Transact(ctx, func(txCtx context.Context, tx pgx.Tx) error {
-			return tx.QueryRow(txCtx, `SELECT EXISTS(SELECT 1 FROM person_password_operations
-				WHERE user_id=$1 AND state='claimed')`, principal.UserID).Scan(&blocked)
-		}); err != nil {
-			return WebSession{}, err
+		if browser != nil {
+			known, err = accountstate.KnownBrowser(txCtx, tx, browser, principal.UserID)
 		}
-		if blocked {
-			return s.failedSignInOn(ctx, transact, credentialLDAP, identifier)
-		}
+		return err
+	}); err != nil {
+		return WebSession{}, err
+	}
+	if blocked {
+		return s.failedSignInOn(ctx, transact, credentialLDAP, identifier)
+	}
+	// A locked name still takes a password from a browser the person has
+	// signed in with before: others' guessing locks the name, and must not
+	// keep the person out.
+	if !lockedUntil.IsZero() && !known {
+		log.Printf("LDAP sign-in for %s refused: the username is locked after wrong passwords", who)
+		return s.lockedOut(ctx, transact, credentialLDAP, identifier, lockedUntil)
 	}
 
 	// Perform the directory work even for an ineligible or unknown Grant user.
 	// That keeps account discovery from becoming a useful timing signal.
-	verifyCtx, cancelVerify := context.WithTimeout(ctx, ldapSignInBudget)
-	protocolErr := s.ldapPassword.VerifyPassword(verifyCtx, username, password)
+	verifyCtx, cancelVerify := context.WithTimeout(ctx, accountstate.DirectoryCheckBudget)
+	protocolErr := s.ldapPassword.VerifyPassword(verifyCtx, username, attempt.Password)
+	unreachable := errors.Is(protocolErr, accountstate.ErrDirectoryUnavailable) || verifyCtx.Err() != nil
 	cancelVerify()
+	if unreachable {
+		log.Printf("LDAP sign-in unavailable: %v", protocolErr)
+		return WebSession{}, errSignInUnavailable
+	}
 	if protocolErr != nil {
-		log.Printf("LDAP sign-in for %q failed: %v", username, protocolErr)
+		log.Printf("LDAP sign-in for %s failed: %v", who, protocolErr)
 	}
 	if !eligible {
-		reason := "Grant user does not exist"
-		if err == nil {
-			switch {
-			case status != "active":
-				reason = "Grant user is not active"
-			case kind != UserKindPerson:
-				reason = "Grant user is not a person"
-			case principal.Username == BreakGlassUsername:
-				reason = "administrator must use the built-in password"
-			}
+		reason := "it is not a Grant user"
+		switch {
+		case !found:
+		case status != "active":
+			reason = "the Grant user is not active"
+		case kind != UserKindPerson:
+			reason = "the Grant user is not a person"
+		case principal.Username == BreakGlassUsername:
+			reason = "administrator must use the built-in password"
 		}
-		log.Printf("LDAP sign-in for %q refused: %s", username, reason)
+		log.Printf("LDAP sign-in for %s refused: %s", who, reason)
 	}
 	if !eligible || protocolErr != nil {
-		return s.failedSignInOn(ctx, transact, credentialLDAP, identifier)
+		return s.wrongPassword(ctx, transact, credentialLDAP, identifier, browser, known, principal.UserID)
 	}
-	return s.createWebSessionOn(ctx, transact, principal, credentialLDAP, identifier, snapshot)
+	return s.finishPasswordSignIn(ctx, transact, principal, credentialLDAP, attempt, snapshot)
 }
 
-// admitSignInAttempt counts one password attempt for identifier before the
-// password is looked at, and reports whether the attempt may go on. Five
-// attempts within 15 minutes lock the identifier for a minute, and every
-// further attempt locks it again; nothing is counted while it is locked. A
-// successful sign-in clears the count.
-//
-// Counting first, in one statement, makes the limit hold for attempts sent at
-// the same moment. Checking the lock, verifying, and counting afterwards let
-// all of them through.
-func (s *Service) admitSignInAttempt(ctx context.Context, identifier []byte) (bool, error) {
+// finishPasswordSignIn makes the session for a right password, or marks the
+// session that asked as confirmed.
+func (s *Service) finishPasswordSignIn(ctx context.Context, transact transactor, principal Principal, credentialType string,
+	attempt PasswordAttempt, expected ...accountstate.State) (WebSession, error) {
+	if attempt.confirm == "" {
+		return s.createWebSessionOn(ctx, transact, principal, credentialType, attempt.KnownBrowser, expected...)
+	}
+	return WebSession{Confirmation: true}, transact(ctx, func(tx pgx.Tx) error {
+		return s.confirmSession(ctx, tx, attempt.confirm, principal.UserID, credentialType)
+	})
+}
+
+// addressAttempts is how many password attempts one visitor address may
+// make on management's forms in addressWindow, across every username, so
+// one address can't try a password against many names. It is a separate
+// count from any name's lock, which only holds back the one name.
+const (
+	addressAttempts = 20
+	addressWindow   = 15 * time.Minute
+)
+
+// admitAddress counts an attempt from address before its password is
+// looked at, so a burst can't get past the limit, and refuses one over it.
+// An unknown address isn't counted.
+func (s *Service) admitAddress(ctx context.Context, address string) error {
+	if address == "" {
+		return nil
+	}
 	var attempts int
+	var until time.Time
 	err := s.pool.QueryRow(ctx, `INSERT INTO login_throttles AS throttle(identifier_hash,failed_attempts,last_failed_at)
 		VALUES($1,1,clock_timestamp())
 		ON CONFLICT (identifier_hash) DO UPDATE SET
-		failed_attempts=CASE WHEN throttle.last_failed_at<clock_timestamp()-interval '15 minutes'
-			THEN 1 ELSE throttle.failed_attempts+1 END,
-		last_failed_at=clock_timestamp(),
-		locked_until=CASE WHEN
-			(CASE WHEN throttle.last_failed_at<clock_timestamp()-interval '15 minutes'
-			 THEN 1 ELSE throttle.failed_attempts+1 END)>=5
-			THEN clock_timestamp()+interval '1 minute' ELSE NULL END
-		WHERE throttle.locked_until IS NULL OR throttle.locked_until<=clock_timestamp()
-		RETURNING failed_attempts`, identifier).Scan(&attempts)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		failed_attempts=CASE WHEN throttle.last_failed_at<=clock_timestamp()-make_interval(secs=>$2)
+			THEN 1 ELSE LEAST(throttle.failed_attempts+1,$3+1) END,
+		last_failed_at=CASE WHEN throttle.last_failed_at<=clock_timestamp()-make_interval(secs=>$2)
+			THEN clock_timestamp() ELSE throttle.last_failed_at END
+		RETURNING failed_attempts,last_failed_at+make_interval(secs=>$2)`, loginIdentifierDigest("management-address\x00"+addressKey(address)), addressWindow.Seconds(), addressAttempts).Scan(&attempts, &until)
+	if err != nil {
+		return err
 	}
-	return err == nil, err
+	if attempts > addressAttempts {
+		log.Printf("management sign-in refused: %d attempts from %s in %s", addressAttempts, addressKey(address), addressWindow)
+		return &AppError{Kind: KindRateLimited, Message: "Too many sign-in attempts came from your network. Try again at " + clock.Clock(until) + "."}
+	}
+	return nil
+}
+
+// lockedOut records an attempt at a locked name and says when it unlocks.
+// Unknown names lock the same way, so this says nothing about whether the
+// name exists.
+func (s *Service) lockedOut(ctx context.Context, transact transactor, credentialType string, identifier []byte, until time.Time) (WebSession, error) {
+	if _, err := s.failedSignInOn(ctx, transact, credentialType, identifier); !IsKind(err, KindUnauthorized) {
+		return WebSession{}, err
+	}
+	return WebSession{}, &AppError{Kind: KindRateLimited, Field: "username", Message: "Too many wrong passwords were tried for this username. Try again at " +
+		clock.Clock(until) + ", or from a browser you have signed in with before."}
+}
+
+// browserDigest is the hash of a known-browser token, or nil for one that
+// can't be a token Grant gave.
+func browserDigest(token string) []byte {
+	if len(token) != 43 || strings.Trim(token, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
+		return nil
+	}
+	return secretDigest(token)
+}
+
+// wrongPassword counts a wrong password, against a known browser it came
+// from or else against the name, and records it, on the lease's connection
+// before the lease is released, so the next attempt at the name sees it.
+func (s *Service) wrongPassword(ctx context.Context, transact transactor, credentialType string, identifier, browser []byte, known bool, userID string) (WebSession, error) {
+	err := transact(ctx, func(tx pgx.Tx) error {
+		if known {
+			return accountstate.FailedKnownBrowser(ctx, tx, browser, userID)
+		}
+		return accountstate.CountFailure(ctx, tx, identifier)
+	})
+	if err != nil {
+		return WebSession{}, err
+	}
+	return s.failedSignInOn(ctx, transact, credentialType, identifier)
 }
 
 func (s *Service) failedPasswordSignIn(ctx context.Context, credentialType, username string, count bool) (WebSession, error) {
@@ -338,8 +444,8 @@ func (s *Service) failedSignIn(ctx context.Context, credentialType string, ident
 	return WebSession{}, &AppError{Kind: KindUnauthorized, Message: "wrong username or password"}
 }
 
-// failedSignInOn records a failed password attempt that admitSignInAttempt
-// has already counted, with transact.
+// failedSignInOn records a failed attempt that is counted already, or not
+// at all, with transact.
 func (s *Service) failedSignInOn(ctx context.Context, transact transactor, credentialType string, identifier []byte) (WebSession, error) {
 	ctx = change.WithCredential(ctx, credentialType, "")
 	if err := s.recordLoginFailure(ctx, transact, credentialType, identifier, false); err != nil {
@@ -351,47 +457,45 @@ func (s *Service) failedSignInOn(ctx context.Context, transact transactor, crede
 func (s *Service) recordLoginFailure(ctx context.Context, transact transactor, credentialType string, identifier []byte, countAttempt bool) error {
 	return transact(ctx, func(tx pgx.Tx) error {
 		if countAttempt {
-			_, err := tx.Exec(ctx, `INSERT INTO login_throttles(identifier_hash,failed_attempts,last_failed_at)
-				VALUES($1,1,transaction_timestamp())
-				ON CONFLICT (identifier_hash) DO UPDATE SET
-				failed_attempts=CASE WHEN login_throttles.last_failed_at<transaction_timestamp()-interval '15 minutes'
-					THEN 1 ELSE login_throttles.failed_attempts+1 END,
-				last_failed_at=transaction_timestamp(),
-				locked_until=CASE WHEN
-					(CASE WHEN login_throttles.last_failed_at<transaction_timestamp()-interval '15 minutes'
-					 THEN 1 ELSE login_throttles.failed_attempts+1 END)>=5
-					THEN transaction_timestamp()+interval '1 minute' ELSE NULL END`, identifier)
-			if err != nil {
+			if err := accountstate.CountFailure(ctx, tx, identifier); err != nil {
 				return err
 			}
 		}
-		return s.recordGeneric(ctx, tx, loginFailureEvent(credentialType), map[string]string{
+		return s.recordGeneric(ctx, tx, loginFailureEvent(credentialType), withVisitor(ctx, map[string]string{
 			"identifier_hash": fmt.Sprintf("%x", identifier),
-		})
+		}))
 	})
 }
 
-func (s *Service) createWebSession(ctx context.Context, principal Principal, credentialType string, identifier []byte, expected ...accountstate.State) (WebSession, error) {
-	return s.createWebSessionOn(ctx, s.transact, principal, credentialType, identifier, expected...)
-}
-
-func (s *Service) createWebSessionOn(ctx context.Context, transact transactor, principal Principal, credentialType string, identifier []byte, expected ...accountstate.State) (WebSession, error) {
+// createWebSessionOn makes the session for a password sign-in and
+// remembers the browser it came from: its token when it had a valid one, so
+// one browser keeps one token, or a new one, returned for its cookie. The
+// name's failures stay counted: a sign-in proves the person knows the
+// password, not that nobody else is guessing at it.
+func (s *Service) createWebSessionOn(ctx context.Context, transact transactor, principal Principal, credentialType, knownBrowser string, expected ...accountstate.State) (WebSession, error) {
 	token, err := generateSessionToken()
 	if err != nil {
 		return WebSession{}, err
 	}
-	out := WebSession{Token: token, Principal: principal}
+	if browserDigest(knownBrowser) == nil {
+		if knownBrowser, err = randomURLSecret(); err != nil {
+			return WebSession{}, err
+		}
+	}
+	out := WebSession{Token: token, Principal: principal, KnownBrowser: knownBrowser}
 	actorCtx := change.WithActor(change.WithCredential(ctx, credentialType, ""), principal.UserID)
 	err = transact(actorCtx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(actorCtx, `DELETE FROM login_throttles WHERE identifier_hash=$1`, identifier); err != nil {
+		if err := s.insertWebSession(actorCtx, tx, &out, credentialType, true, expected...); err != nil {
 			return err
 		}
-		return s.insertWebSession(actorCtx, tx, &out, credentialType, expected...)
+		return accountstate.RememberBrowser(actorCtx, tx, secretDigest(knownBrowser), principal.UserID)
 	})
 	return out, err
 }
 
-func (s *Service) insertWebSession(ctx context.Context, tx pgx.Tx, out *WebSession, credentialType string, expected ...accountstate.State) error {
+// insertWebSession makes a session; confirmed says the sign-in proved just now
+// that it was the person, as a password or a fresh single sign-on does.
+func (s *Service) insertWebSession(ctx context.Context, tx pgx.Tx, out *WebSession, credentialType string, confirmed bool, expected ...accountstate.State) error {
 	var status, kind string
 	var protected bool
 	if err := tx.QueryRow(ctx, `SELECT status,kind,is_break_glass FROM users WHERE id=$1 FOR UPDATE`, out.Principal.UserID).Scan(&status, &kind, &protected); err != nil {
@@ -412,16 +516,36 @@ func (s *Service) insertWebSession(ctx context.Context, tx pgx.Tx, out *WebSessi
 		return &AppError{Kind: KindUnauthorized, Message: "sign-in authority changed; sign in again"}
 	}
 	err = tx.QueryRow(ctx, `INSERT INTO web_sessions(user_id,token_hash,idle_expires_at,absolute_expires_at,credential_type,
-		credential_version,lifecycle_version,authentication_version,sign_in_revision)
-		VALUES($1,$2,transaction_timestamp()+$3*interval '1 second',transaction_timestamp()+$4*interval '1 second',$5,$6,$7,$8,$9)
+		credential_version,lifecycle_version,authentication_version,sign_in_revision,confirmed_at)
+		VALUES($1,$2,transaction_timestamp()+$3*interval '1 second',transaction_timestamp()+$4*interval '1 second',$5,$6,$7,$8,$9,
+		CASE WHEN $10 THEN transaction_timestamp() END)
 		RETURNING created_at,idle_expires_at,absolute_expires_at`, out.Principal.UserID, sessionDigest(out.Token),
-		int64(sessionIdle/time.Second), int64(sessionAbsolute/time.Second), credentialType,
-		state.CredentialVersion, state.LifecycleVersion, state.AuthenticationVersion, state.SignInRevision).
+		int64(accountstate.SessionIdle/time.Second), int64(accountstate.SessionAbsolute/time.Second), credentialType,
+		state.CredentialVersion, state.LifecycleVersion, state.AuthenticationVersion, state.SignInRevision, confirmed).
 		Scan(&out.CreatedAt, &out.IdleExpiresAt, &out.AbsoluteExpiresAt)
 	if err != nil {
 		return databaseError(err, "web session")
 	}
-	return s.recordGeneric(ctx, tx, "web_session.created", map[string]string{"user_id": out.Principal.UserID})
+	return s.recordGeneric(ctx, tx, "web_session.created", withVisitor(ctx, map[string]string{"user_id": out.Principal.UserID}))
+}
+
+type visitorKey struct{}
+
+// WithVisitor carries the visitor's address, read behind trusted proxies, to
+// the sign-in events recorded with ctx, which history keeps for a set time.
+func WithVisitor(ctx context.Context, address string) context.Context {
+	if address == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, visitorKey{}, address)
+}
+
+// withVisitor adds the visitor's address to a sign-in event's data.
+func withVisitor(ctx context.Context, data map[string]string) map[string]string {
+	if address, _ := ctx.Value(visitorKey{}).(string); address != "" {
+		data["client_ip"] = address
+	}
+	return data
 }
 
 func randomURLSecret() (string, error) {
@@ -438,6 +562,21 @@ func secretDigest(value string) []byte {
 }
 
 func (s *Service) BeginOIDCSignIn(ctx context.Context, next string) (OIDCSignIn, error) {
+	return s.beginOIDC(ctx, next, "")
+}
+
+// BeginOIDCConfirm sends the person at a Management session to the provider
+// to sign in again, which confirms the session (ConfirmedFor).
+func (s *Service) BeginOIDCConfirm(ctx context.Context, next string) (OIDCSignIn, error) {
+	kind, session := change.Credential(ctx)
+	if kind != credentialWebSession || session == "" {
+		return OIDCSignIn{}, &AppError{Kind: KindUnauthorized, Message: "sign in first"}
+	}
+	return s.beginOIDC(ctx, next, session)
+}
+
+// beginOIDC starts a sign-in, or the confirmation of the session confirm.
+func (s *Service) beginOIDC(ctx context.Context, next, confirm string) (OIDCSignIn, error) {
 	if s.signInMethod != SignInOIDC || s.oidcIdentity == nil {
 		return OIDCSignIn{}, &AppError{Kind: KindNotFound, Message: "single sign-on is not configured"}
 	}
@@ -454,7 +593,7 @@ func (s *Service) BeginOIDCSignIn(ctx context.Context, next string) (OIDCSignIn,
 		return OIDCSignIn{}, fmt.Errorf("generate PKCE verifier: %w", err)
 	}
 	challenge := base64.RawURLEncoding.EncodeToString(secretDigest(verifier))
-	authorizationURL, err := s.oidcIdentity.AuthorizationURL(state, nonce, challenge)
+	authorizationURL, err := s.oidcIdentity.AuthorizationURL(state, nonce, challenge, confirm != "")
 	if err != nil {
 		log.Printf("OIDC sign-in unavailable: %v", err)
 		return OIDCSignIn{}, &AppError{Kind: KindUnavailable, Message: "Single sign-on isn't available right now. Try again later."}
@@ -462,10 +601,11 @@ func (s *Service) BeginOIDCSignIn(ctx context.Context, next string) (OIDCSignIn,
 	if _, err := s.pool.Exec(ctx, `DELETE FROM oidc_sign_in_attempts WHERE expires_at<=transaction_timestamp()`); err != nil {
 		return OIDCSignIn{}, err
 	}
-	tag, err := s.pool.Exec(ctx, `INSERT INTO oidc_sign_in_attempts(state_hash,nonce,pkce_verifier,next_path,expires_at,sign_in_revision,oidc_attempt_version)
-		SELECT $1,$2,$3,$4,transaction_timestamp()+$5*interval '1 second',revision,oidc_attempt_version
+	tag, err := s.pool.Exec(ctx, `INSERT INTO oidc_sign_in_attempts(state_hash,nonce,pkce_verifier,next_path,expires_at,sign_in_revision,oidc_attempt_version,
+		confirm_session_id)
+		SELECT $1,$2,$3,$4,transaction_timestamp()+$5*interval '1 second',revision,oidc_attempt_version,NULLIF($7,'')::uuid
 		FROM account_sign_in_state WHERE revision=$6 AND method='oidc'`,
-		secretDigest(state), nonce, verifier, next, int64(oidcAttemptLifetime/time.Second), s.signInRevision)
+		secretDigest(state), nonce, verifier, next, int64(oidcAttemptLifetime/time.Second), s.signInRevision, confirm)
 	if err != nil {
 		return OIDCSignIn{}, err
 	}
@@ -479,12 +619,13 @@ func (s *Service) CompleteOIDCSignIn(ctx context.Context, state, code string) (W
 	if s.signInMethod != SignInOIDC || s.oidcIdentity == nil {
 		return WebSession{}, "", &AppError{Kind: KindNotFound, Message: "single sign-on is not configured"}
 	}
-	var nonce, verifier, next string
+	var nonce, verifier, next, confirm string
 	var attemptRevision, attemptVersion int64
 	var startedAt time.Time
 	err := s.pool.QueryRow(ctx, `DELETE FROM oidc_sign_in_attempts
 		WHERE state_hash=$1 AND expires_at>transaction_timestamp()
-		RETURNING nonce,pkce_verifier,next_path,sign_in_revision,oidc_attempt_version,created_at`, secretDigest(state)).Scan(&nonce, &verifier, &next, &attemptRevision, &attemptVersion, &startedAt)
+		RETURNING nonce,pkce_verifier,next_path,sign_in_revision,oidc_attempt_version,created_at,COALESCE(confirm_session_id::text,'')`,
+		secretDigest(state)).Scan(&nonce, &verifier, &next, &attemptRevision, &attemptVersion, &startedAt, &confirm)
 	if errors.Is(err, pgx.ErrNoRows) {
 		_, failureErr := s.failedSignIn(ctx, credentialOIDC, loginIdentifierDigest(""), false)
 		if !IsKind(failureErr, KindUnauthorized) {
@@ -495,7 +636,7 @@ func (s *Service) CompleteOIDCSignIn(ctx context.Context, state, code string) (W
 	if err != nil {
 		return WebSession{}, "", err
 	}
-	identity, err := s.oidcIdentity.ExchangeAndVerify(ctx, code, verifier, nonce, startedAt)
+	identity, err := s.oidcIdentity.ExchangeAndVerify(ctx, code, verifier, nonce, startedAt, confirm != "")
 	if err != nil {
 		log.Printf("OIDC sign-in failed during token verification: %v", err)
 		_, failureErr := s.failedSignIn(ctx, credentialOIDC, loginIdentifierDigest(""), false)
@@ -522,6 +663,34 @@ func (s *Service) CompleteOIDCSignIn(ctx context.Context, state, code string) (W
 	if locked {
 		_, err := s.failedSignIn(ctx, credentialOIDC, identifier, false)
 		return WebSession{}, "", err
+	}
+	if confirm != "" {
+		confirmed := false
+		err := s.transact(ctx, func(tx pgx.Tx) error {
+			var userID string
+			err := tx.QueryRow(ctx, `SELECT u.id::text FROM web_sessions session JOIN users u ON u.id=session.user_id
+				WHERE session.id=$1 AND session.revoked_at IS NULL AND session.credential_type=$2
+				AND u.oidc_issuer=$3 AND u.oidc_subject=$4`, confirm, credentialOIDC, identity.Issuer, identity.Subject).Scan(&userID)
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && !identity.Fresh {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			confirmed = true
+			return s.confirmSession(change.WithActor(ctx, userID), tx, confirm, userID, credentialOIDC)
+		})
+		if err != nil {
+			return WebSession{}, "", err
+		}
+		if !confirmed {
+			_, err := s.failedSignIn(ctx, credentialOIDC, identifier, true)
+			if !IsKind(err, KindUnauthorized) {
+				return WebSession{}, "", err
+			}
+			return WebSession{}, "", &AppError{Kind: KindUnauthorized, Message: "single sign-on could not confirm it's you"}
+		}
+		return WebSession{Confirmation: true}, next, nil
 	}
 
 	token, err := generateSessionToken()
@@ -585,6 +754,13 @@ func (s *Service) CompleteOIDCSignIn(ctx context.Context, state, code string) (W
 			return nil
 		}
 		if storedIssuer == "" {
+			if allowed, err := accountstate.MayLinkOIDC(actorCtx, tx, principal.UserID); err != nil {
+				return err
+			} else if !allowed {
+				log.Printf("management: single sign-on didn't link to %s, who administers something; a root owner allows that with grant credentials allow-oidc-link", principal.Username)
+				refused = true
+				return nil
+			}
 			if _, err := tx.Exec(actorCtx, `UPDATE users SET oidc_issuer=$1,oidc_subject=$2,updated_at=transaction_timestamp()
 				WHERE id=$3`, identity.Issuer, identity.Subject, principal.UserID); err != nil {
 				refused = true
@@ -592,6 +768,11 @@ func (s *Service) CompleteOIDCSignIn(ctx context.Context, state, code string) (W
 			}
 			if err := s.recordGeneric(actorCtx, tx, "oidc_identity.linked", map[string]string{"user_id": principal.UserID}); err != nil {
 				return err
+			}
+			if s.accessNotices != nil {
+				if _, err := s.accessNotices.QueueOIDCLinkedNotice(actorCtx, tx, principal.UserID); err != nil {
+					return err
+				}
 			}
 		} else if storedIssuer != identity.Issuer || storedSubject != identity.Subject {
 			refused = true
@@ -603,7 +784,7 @@ func (s *Service) CompleteOIDCSignIn(ctx context.Context, state, code string) (W
 			return err
 		}
 		out = WebSession{Token: token, Principal: principal}
-		return s.insertWebSession(actorCtx, tx, &out, credentialOIDC)
+		return s.insertWebSession(actorCtx, tx, &out, credentialOIDC, identity.Fresh)
 	})
 	if err != nil {
 		return WebSession{}, "", err
@@ -632,13 +813,79 @@ func (s *Service) RejectOIDCSignIn(ctx context.Context, state string) error {
 	return s.recordLoginFailure(ctx, s.transact, credentialOIDC, loginIdentifierDigest(""), false)
 }
 
+// AllowOIDCLink lets the next first single sign-on as username, within
+// accountstate.OIDCLinkAllowance, link to them although they administer
+// something. Only root owners may, on the person's page or the command line.
+func (s *Service) AllowOIDCLink(ctx context.Context, username string) (time.Time, error) {
+	if err := validateMachineName("username", username); err != nil {
+		return time.Time{}, err
+	}
+	var until time.Time
+	err := s.transact(ctx, func(tx pgx.Tx) error {
+		if err := authorize(ctx, tx, ActionAdministerSystem, RootScope()); err != nil {
+			return err
+		}
+		if err := requireConfirmed(ctx, tx); err != nil {
+			return err
+		}
+		var userID, kind, status string
+		var breakGlass, linked bool
+		if err := tx.QueryRow(ctx, `SELECT id::text,kind,status,is_break_glass,oidc_issuer IS NOT NULL FROM users WHERE username=$1 FOR UPDATE`, username).
+			Scan(&userID, &kind, &status, &breakGlass, &linked); err != nil {
+			return scanNotFound(err, "user")
+		}
+		switch {
+		case kind != UserKindPerson || breakGlass || status != "active":
+			return &AppError{Kind: KindConflict, Message: "only an active person signs in with single sign-on"}
+		case linked:
+			return &AppError{Kind: KindConflict, Message: username + " is already linked; unlink it first"}
+		}
+		if err := tx.QueryRow(ctx, `UPDATE users SET oidc_link_allowed_until=clock_timestamp()+make_interval(secs=>$2) WHERE id=$1
+			RETURNING oidc_link_allowed_until`, userID, accountstate.OIDCLinkAllowance.Seconds()).Scan(&until); err != nil {
+			return err
+		}
+		return s.recordGeneric(ctx, tx, "oidc_identity.link_allowed", map[string]string{"user_id": userID})
+	})
+	return until, err
+}
+
+// WithdrawOIDCLink takes back a root owner's allowance for a first single
+// sign-on to link to username, if it hasn't been used.
+func (s *Service) WithdrawOIDCLink(ctx context.Context, username string) error {
+	if err := validateMachineName("username", username); err != nil {
+		return err
+	}
+	return s.transact(ctx, func(tx pgx.Tx) error {
+		if err := authorize(ctx, tx, ActionAdministerSystem, RootScope()); err != nil {
+			return err
+		}
+		var userID string
+		err := tx.QueryRow(ctx, `UPDATE users SET oidc_link_allowed_until=NULL WHERE username=$1 AND oidc_link_allowed_until>clock_timestamp()
+			RETURNING id::text`, username).Scan(&userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return s.recordGeneric(ctx, tx, "oidc_identity.link_withdrawn", map[string]string{"user_id": userID})
+	})
+}
+
 // UnlinkOIDC removes a provider identity so the next successful sign-in can
 // establish a new issuer/subject link. Existing OIDC sessions are revoked.
+// Only root owners may, on the person's page or the command line.
 func (s *Service) UnlinkOIDC(ctx context.Context, username string) error {
 	if err := validateMachineName("username", username); err != nil {
 		return err
 	}
 	return s.transact(ctx, func(tx pgx.Tx) error {
+		if err := authorize(ctx, tx, ActionAdministerSystem, RootScope()); err != nil {
+			return err
+		}
+		if err := requireConfirmed(ctx, tx); err != nil {
+			return err
+		}
 		var userID string
 		if err := tx.QueryRow(ctx, `SELECT id::text FROM users WHERE username=$1`, username).Scan(&userID); err != nil {
 			return scanNotFound(err, "user")

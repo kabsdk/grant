@@ -1,0 +1,35 @@
+{{/* A service's page, one tab at a time. */}}
+{{define "service_page"}}{{template "head" .}}{{$d := .Data}}{{$s := $d.Service}}{{$edit := .Can.manage_catalog}}
+{{template "itemhead" (dict "H" $d.Head "CSRF" .CSRF)}}
+<div class="sh-body">
+{{if eq $d.Tab ""}}{{with $s.Description}}<p class="lead">{{.}}</p>{{end}}
+<section class="ss">{{template "ssh" "About"}}<dl class="facts">
+<dt>Address</dt><dd>{{if $s.URL}}<a class="url" href="{{$s.URL}}" rel="noopener noreferrer">{{$s.URL}}</a>{{else}}{{template "none"}}{{end}}</dd>
+<dt>Domain</dt><dd>{{if $d.DomainID}}<a class="nm" href="/domains/{{$d.DomainID}}">{{$d.DomainName}}</a>{{else}}{{displayPath $s.Domain}}{{end}}</dd>
+<dt>In My account</dt><dd>{{if eq $s.Status "active"}}<span class="pill ok">Shown</span>{{else}}<span class="pill">Hidden</span>{{end}}</dd>
+<dt>Who can ask there</dt><dd>{{if $s.Audience}}<span class="inl">Members of {{range $i, $g := $s.Audience}}{{if $i}} or {{end}}<a class="nm" href="/groups/{{$g}}">{{$g}}</a>{{end}}</span>{{else}}Everyone{{end}}</dd>
+<dt>Roles to request</dt><dd><a href="{{$d.Base}}/roles">{{plural (len $d.Roles) "role" "roles"}}</a></dd></dl></section>
+
+{{else if eq $d.Tab "roles"}}<div class="subbar"><span class="muted">My account shows each role by its display name. Their owners decide requests as usual.</span><span class="grow"></span>
+{{if $edit}}{{if $d.Choices}}<form class="addrow" method="post" action="{{$d.Base}}/roles/add">{{template "csrf" .}}<select name="role_name" aria-label="Role to offer" required><option value="">Choose a role</option>{{range $d.Choices}}<option value="{{.Name}}">{{.Name}} · {{.DisplayName}}</option>{{end}}</select><button class="small">{{icon "plus"}}Add a role</button></form>{{end}}{{end}}</div>
+{{if $d.Roles}}<table class="fixed"><thead><tr><th style="width:34%">Shown as</th><th>Role</th><th class="num" style="width:110px">Members</th><th class="act" style="width:96px"></th></tr></thead><tbody>
+{{range $d.Roles}}<tr class="link" data-href="/roles/{{.Name}}"><td class="cut"><span class="tcell">{{.DisplayName}}{{if ne .Status "active"}}<span class="pill warn">Not shown: {{.Status}}</span>{{else if not .Requestable}}<span class="pill warn">Not shown: not requestable</span>{{else if not .InDomain}}<span class="pill warn">Not shown: outside {{displayPath $s.Domain}}</span>{{end}}</span></td>
+<td class="cut"><a class="nm" href="/roles/{{.Name}}">{{.Name}}</a></td><td class="num">{{if index $d.Everyone .Name}}Everyone{{else if index $d.Members .Name}}{{index $d.Members .Name}}{{else}}{{template "none"}}{{end}}</td>
+<td class="act">{{if $edit}}<form method="post" action="{{$d.Base}}/roles/{{.Name}}/remove">{{template "csrf" $}}<button class="rowact" data-confirm="Stop offering {{.Name}} in {{$s.DisplayName}}? Nobody loses it.">Remove</button></form>{{end}}</td></tr>
+{{end}}</tbody></table>{{else}}<p class="empty">None.</p>{{end}}
+{{if and $edit (not $d.Choices)}}<p class="note">No other requestable role in {{displayPath $s.Domain}} or below. Make one requestable to offer it here.</p>{{end}}
+
+{{else if eq $d.Tab "history"}}{{template "historytab" $d.History}}
+
+{{else if eq $d.Tab "settings"}}<section class="ss">{{template "ssh" "My account"}}<dl class="facts"><dt>Shown</dt><dd>{{if eq $s.Status "active"}}Yes; people see it and can request its roles there{{else}}No{{end}}</dd></dl></section>
+<section class="ss"><div class="ss-h"><h2>Who can ask in My account</h2>{{with $d.Audience}}<span class="n">{{len .}}</span>{{end}}</div>
+<div class="subbar"><span class="muted">{{if $d.Audience}}Only their members see it in My account and can ask for its roles.{{else}}Everyone. Add a group to let only its members ask.{{end}}</span><span class="grow"></span>
+{{if $edit}}<form class="addrow" method="post" action="{{$d.Base}}/audience/add">{{template "csrf" .}}<input type="text" name="group_name" data-suggest="group" placeholder="Group" aria-label="Group whose members may ask" autocomplete="off" required><button class="small">{{icon "plus"}}Add a group</button></form>{{end}}</div>
+{{if $d.Audience}}<table class="fixed"><thead><tr><th style="width:34%">Group</th><th>Display name</th><th class="num" style="width:110px">Members</th><th class="act" style="width:96px"></th></tr></thead><tbody>
+{{range $d.Audience}}<tr class="link" data-href="/groups/{{.Name}}"><td class="cut"><span class="tcell"><a class="nm" href="/groups/{{.Name}}">{{.Name}}</a>{{if eq .Status "retired"}}<span class="pill warn">Retired</span><span class="muted">Lets nobody in</span>{{end}}</span></td>
+<td class="cut">{{.DisplayName}}</td><td class="num">{{if .Everyone}}Everyone{{else}}{{.Members}}{{end}}</td>
+<td class="act">{{if $edit}}<form method="post" action="{{$d.Base}}/audience/{{.Name}}/remove">{{template "csrf" $}}<button class="rowact" data-confirm="{{if eq (len $d.Audience) 1}}Let everyone ask for {{$s.DisplayName}}?{{else}}Stop letting members of {{.Name}} ask? Nobody loses access.{{end}}">Remove</button></form>{{end}}</td></tr>
+{{end}}</tbody></table>{{end}}</section>
+{{template "managedby" (dict "Managers" $d.Managers "Domain" $s.Domain)}}{{end}}
+</div>
+{{template "foot" .}}{{end}}

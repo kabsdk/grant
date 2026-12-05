@@ -61,10 +61,10 @@ func dispatchInvitation(t *testing.T, store *accountmail.Store) p.Secret {
 	t.Helper()
 	var proof p.Secret
 	did, err := store.Step(context.Background(), sendFunc(func(_ context.Context, m accountmail.Message) error {
-		if m.Recipient != "profile@example.test" || m.Purpose != "enrollment" || !strings.HasPrefix(m.Link, "https://accounts.example.test/reset-password#token=") {
+		if m.Recipient != "profile@example.test" || m.Purpose != "enrollment" || !strings.HasPrefix(m.Link, "https://accounts.example.test/enroll#token=") {
 			t.Fatal("wrong invitation recipient/purpose/origin")
 		}
-		proof = p.Secret(strings.TrimPrefix(m.Link, "https://accounts.example.test/reset-password#token="))
+		proof = p.Secret(strings.TrimPrefix(m.Link, "https://accounts.example.test/enroll#token="))
 		return nil
 	}))
 	if err != nil || !did || !p.ValidSecret(string(proof)) {
@@ -72,6 +72,36 @@ func dispatchInvitation(t *testing.T, store *accountmail.Store) p.Secret {
 	}
 	return proof
 }
+
+// A set-password link opens the welcome page until the person has chosen a
+// password through Grant; after that it opens the reset page.
+func TestASetPasswordLinkOpensTheResetPageOnceAPasswordIsChosen(t *testing.T) {
+	f, store := enrollmentSetup(t)
+	invite(t, f)
+	c := redeemInvitation(t, f, dispatchInvitation(t, store))
+	if out, err := f.service.CompleteEnrollment(context.Background(), c.Token, completion(t, f, c)); err != nil || out.State != string(accountstate.Succeeded) {
+		t.Fatalf("completion: %v", err)
+	}
+	// One email per person per interval: the first link went out a while ago.
+	mailSQL(t, f, `UPDATE account_mail_outbox SET created_at=created_at-interval '1 day'`)
+	invite(t, f)
+	var link string
+	for range 5 {
+		did, err := store.Step(context.Background(), sendFunc(func(_ context.Context, m accountmail.Message) error {
+			if m.Purpose == "enrollment" {
+				link = m.Link
+			}
+			return nil
+		}))
+		if err != nil || !did || link != "" {
+			break
+		}
+	}
+	if !strings.HasPrefix(link, "https://accounts.example.test/reset-password#token=") {
+		t.Fatal("a set-password link for someone with a chosen password doesn't open the reset page")
+	}
+}
+
 func redeemInvitation(t *testing.T, f accountFixture, proof p.Secret) *p.EnrollmentCredential {
 	t.Helper()
 	pre := f.preauth(t)
@@ -341,6 +371,8 @@ func TestEnrollmentClaimsOnceWithoutOldPasswordAndPreservesTokens(t *testing.T) 
 				return outcome, nil
 			}}
 			out, err := f.service.CompleteEnrollment(context.Background(), c.Token, completion(t, f, c))
+			var refused *Error
+			errors.As(err, &refused)
 			if outcome == accountstate.Rejected {
 				code(t, err, "password_policy_rejected")
 			} else if outcome == accountstate.NotSent {
@@ -355,6 +387,18 @@ func TestEnrollmentClaimsOnceWithoutOldPasswordAndPreservesTokens(t *testing.T) 
 			code(t, err, "authentication_required")
 			_, err = f.service.CompleteEnrollment(context.Background(), c.Token, completion(t, f, c))
 			code(t, err, "authentication_required")
+			// A password the directory refused leaves the welcome link going
+			// on, in a new session.
+			if resumed := refused != nil && refused.Resumed != nil; resumed != (outcome == accountstate.Rejected) {
+				t.Fatalf("link resumed: %v", resumed)
+			}
+			if outcome == accountstate.Rejected {
+				again := &p.EnrollmentCredential{Family: refused.Resumed.Family, Token: refused.Resumed.Token, CSRFToken: refused.Resumed.CSRFToken, ExpiresAt: refused.Resumed.ExpiresAt}
+				outcome = accountstate.Succeeded
+				if out, err = f.service.CompleteEnrollment(context.Background(), again.Token, completion(t, f, again)); err != nil || out.State != "succeeded" || again.Family != "enrollment" {
+					t.Fatal("another password after a refused one:", err)
+				}
+			}
 			var verified, retained bool
 			err = f.pool.QueryRow(context.Background(), `SELECT verified_email_version=email_version,(SELECT revoked_at IS NULL FROM api_tokens WHERE name='retained') FROM account_security_state WHERE user_id=$1`, f.userID).Scan(&verified, &retained)
 			if err != nil || !verified || !retained {
@@ -417,6 +461,12 @@ func TestEnrollmentPreclaimValidationAndConcurrentRedemption(t *testing.T) {
 			request.Confirmation = request.NewPassword
 			want = "password_too_long"
 		case "missing_category":
+			// The character-mix rule is off unless the administrator turns it on.
+			// That is a new revision; the cases after this one show it too.
+			mailSQL(t, f, `UPDATE person_password_policy SET require_mix=true`)
+			mailSQL(t, f, `UPDATE person_password_policy SET projection_status='applied',applied_revision=revision`)
+			good = completion(t, f, c)
+			request = good
 			request.NewPassword, request.Confirmation = "lowercase7!", "lowercase7!"
 		case "revision":
 			request.ExpectedPolicyRevision = 999

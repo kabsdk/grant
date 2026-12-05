@@ -1,10 +1,31 @@
-{{define "home"}}{{template "head" .}}<h1>Grant</h1><p>Who has which groups and roles, who may change that, and how to ask for access.</p>
-<div class="grid">
-<a class="card" href="/users"><h2>Users</h2><p>People and service accounts, and everything they have.</p></a>
-<a class="card" href="/domains"><h2>Domains</h2><p>Folders with owners. Owners run their domain and everything below it.</p></a>
-<a class="card" href="/groups"><h2>Groups</h2><p>What reaches LDAP and Linux. Groups can include other groups.</p></a>
-<a class="card" href="/roles"><h2>Roles</h2><p>Bundles of groups to give together.</p></a>
-<a class="card" href="/requests"><h2>Requests</h2><p>Ask for a group or role, for yourself or someone else.</p></a>
-<a class="card" href="/approvals"><h2>Approvals</h2><p>Requests waiting for your decision.</p></a>
-{{if .IsAdmin}}<a class="card" href="/operations/ldap"><h2>LDAP</h2><p>Sync status, drift, and the directory explorer.</p></a>{{end}}
-</div>{{template "foot" .}}{{end}}
+{{/* Home: what waits for the viewer, the directory sync and recent changes for root owners, and how much Grant holds. */}}
+{{define "home"}}{{template "head" .}}{{$d := .Data}}
+<div class="tb"><div class="tb-t"><h1>Home</h1></div>
+<div class="tb-tools"><a class="search-btn wide" href="/search" data-palette>{{icon "search"}}<span>Search, or ask “dave chat”</span><kbd>Ctrl K</kbd></a></div></div>
+<div class="home"><div class="home-main">
+<section class="hs"><div class="hs-h"><h2>Waiting for your approval</h2><span class="n">{{$d.Counts.Waiting}}</span><span class="grow"></span><a href="/requests?view=waiting">Requests</a></div>
+{{if $d.Waiting}}{{template "reqtable" $d.Waiting}}{{if gt $d.Counts.Waiting (len $d.Waiting)}}<p class="note"><a href="/requests?view=waiting">{{sub $d.Counts.Waiting (len $d.Waiting)}} more</a></p>{{end}}
+{{else}}<p class="empty">Nothing is waiting for you.</p>{{end}}</section>
+
+{{if $d.Ending}}<section class="hs"><div class="hs-h"><h2>Ending within 30 days</h2><span class="n">{{len $d.Ending}}</span></div>
+<table class="fixed"><thead><tr><th>Group or role</th><th class="num" style="width:110px">Accounts</th><th style="width:200px">First ends</th></tr></thead><tbody>
+{{range firstN 8 $d.Ending}}{{$href := printf "/%ss/%s/members" .Kind .Name}}<tr class="link" data-href="{{$href}}"><td class="cut"><a class="nm" href="{{$href}}">{{.DisplayName}}</a><span class="kw">{{if eq .Kind "role"}}Role{{else}}Group{{end}}</span></td><td class="num">{{.Accounts}}</td><td class="nw">{{.First.Format "2006-01-02"}}<span class="muted"> · {{with daysTo .First}}in {{plural . "day" "days"}}{{else}}last day today{{end}}</span></td></tr>
+{{end}}</tbody></table>{{if gt (len $d.Ending) 8}}<p class="note">{{plural (sub (len $d.Ending) 8) "more group or role" "more groups and roles"}}; each one's Members tab lists who.</p>{{end}}</section>{{end}}
+
+{{with $d.Sync}}<section class="hs"><div class="hs-h"><h2>Directory sync</h2><span class="grow"></span><a href="/operations/ldap">Sync</a></div>
+<div class="state-line">{{template "syncbadge" .}}<span>{{if and (not .Started) .Behind}}Sync stopped: the database is older than the directory.{{else if not .Started}}Grant hasn't taken over its part of the directory yet.{{else if eq .Status "failed"}}The last run failed.{{else if eq .Status "degraded"}}The last run had {{with $d.LastRun}}{{plural .Counts.ErrorCount "error" "errors"}}{{else}}errors{{end}}.{{else if eq .Status "running"}}A run is going now.{{else if eq .Status "disabled"}}Sync is off.{{else}}No problems.{{end}}</span>
+{{with $d.LastRun}}{{with .FinishedAt}}<span class="muted">Last run {{stamp .}}</span>{{end}}{{end}}</div></section>{{end}}
+
+{{if .IsAdmin}}<section class="hs"><div class="hs-h"><h2>Recent changes</h2><span class="grow"></span><a href="/activity">All activity</a></div>
+{{if $d.Recent}}<table class="fixed hist">{{template "histhead"}}<tbody>{{template "histrows" $d.Recent}}</tbody></table>{{else}}<p class="empty">Nothing yet.</p>{{end}}</section>{{end}}
+</div>
+
+<aside class="home-side"><h2>In Grant</h2>{{with $d.Totals}}
+<a class="hc" href="/people"><span>People</span><span class="hc-n">{{.People}}</span></a>
+<a class="hc" href="/service-accounts"><span>Service accounts</span><span class="hc-n">{{.ServiceAccounts}}</span></a>
+<a class="hc" href="/groups"><span>Groups</span><span class="hc-n">{{.Groups}}</span></a>
+<a class="hc" href="/roles"><span>Roles</span><span class="hc-n">{{.Roles}}</span></a>
+<a class="hc" href="/domains"><span>Domains</span><span class="hc-n">{{.Domains}}</span></a>
+<a class="hc" href="/services"><span>Services</span><span class="hc-n">{{.Services}}</span></a>{{end}}
+</aside></div>
+{{template "foot" .}}{{end}}

@@ -14,7 +14,9 @@ import (
 	"strconv"
 	"strings"
 
+	"grant/internal/accountmail"
 	"grant/internal/application"
+	"grant/internal/buildinfo"
 	"grant/internal/groups"
 	"grant/internal/identity"
 	"grant/internal/roles"
@@ -61,6 +63,8 @@ func (a *API) metrics(w http.ResponseWriter, r *http.Request) {
 	metric := func(name, help string) {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s gauge\n", name, help, name)
 	}
+	metric("grant_build_info", "1, labelled with the version Grant was built as.")
+	fmt.Fprintf(&b, "grant_build_info{version=%q} 1\n", buildinfo.Version)
 	metric("grant_ldap_sync_status", "1 for the current state of LDAP sync.")
 	for _, status := range []string{"idle", "running", "succeeded", "degraded", "failed", "waiting"} {
 		value := 0
@@ -75,6 +79,10 @@ func (a *API) metrics(w http.ResponseWriter, r *http.Request) {
 		lastSuccess = m.SyncLastSuccess.Unix()
 	}
 	fmt.Fprintf(&b, "grant_ldap_sync_last_success_timestamp_seconds %d\n", lastSuccess)
+	if m.SyncLastDuration != nil {
+		metric("grant_ldap_sync_duration_seconds", "How long the last finished LDAP sync run took.")
+		fmt.Fprintf(&b, "grant_ldap_sync_duration_seconds %.3f\n", *m.SyncLastDuration)
+	}
 	if m.PasswordRulesApplied != nil {
 		metric("grant_password_rules_applied", "1 when the directory has the current password rules.")
 		value := 0
@@ -87,6 +95,12 @@ func (a *API) metrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "grant_account_mail_waiting %d\n", m.MailWaiting)
 	metric("grant_account_mail_failed", "Account emails Grant gave up on in the last seven days.")
 	fmt.Fprintf(&b, "grant_account_mail_failed %d\n", m.MailFailed)
+	// A counter, for alerts: it rises at each give-up and never falls back
+	// as failures age out, unlike the seven-day gauge above.
+	fmt.Fprintf(&b, "# HELP grant_account_mail_failed_total Account emails this process gave up on.\n# TYPE grant_account_mail_failed_total counter\n")
+	fmt.Fprintf(&b, "grant_account_mail_failed_total %d\n", accountmail.FailedTotal())
+	fmt.Fprintf(&b, "# HELP grant_break_glass_sign_ins_total Sign-ins as administrator through this process.\n# TYPE grant_break_glass_sign_ins_total counter\n")
+	fmt.Fprintf(&b, "grant_break_glass_sign_ins_total %d\n", m.BreakGlassSignIns)
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	io.WriteString(w, b.String())
 }
@@ -350,6 +364,21 @@ type catalogPatch struct {
 	Requestable       optional[bool] `json:"requestable"`
 	ApprovalsRequired optional[int]  `json:"approvals_required"`
 	DirectAdd         optional[bool] `json:"direct_add"`
+	// TimeLimit null removes the limit. A shorter one moves the end of
+	// longer direct access to the new limit from today.
+	TimeLimit optionalString `json:"time_limit"`
+}
+
+// limit is the patch's time limit, "" for none, or nil when absent.
+func (body catalogPatch) limit() *string {
+	if !body.TimeLimit.Present {
+		return nil
+	}
+	limit := body.TimeLimit.Value
+	if body.TimeLimit.Null {
+		limit = ""
+	}
+	return &limit
 }
 
 func (body catalogPatch) nullable() map[string]nullable {
@@ -407,7 +436,7 @@ func (a *API) patchGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	v, err := a.app.PatchGroup(r.Context(), application.GroupPatch{Name: r.PathValue("group"), DisplayName: value(body.DisplayName), Description: value(body.Description),
 		Status: value(body.Status), Domain: value(body.Domain), Requestable: value(body.Requestable), ApprovalsRequired: value(body.ApprovalsRequired),
-		DirectAdd: value(body.DirectAdd), SelfServicePasswordReset: value(body.SelfServicePasswordReset), ExpectedRevision: revision})
+		DirectAdd: value(body.DirectAdd), SelfServicePasswordReset: value(body.SelfServicePasswordReset), TimeLimit: body.limit(), ExpectedRevision: revision})
 	if err != nil {
 		a.writeError(w, r, err)
 		return
@@ -429,7 +458,7 @@ func (a *API) patchRole(w http.ResponseWriter, r *http.Request) {
 	}
 	v, err := a.app.PatchRole(r.Context(), application.RolePatch{Name: r.PathValue("role"), DisplayName: value(body.DisplayName), Description: value(body.Description),
 		Status: value(body.Status), Domain: value(body.Domain), Requestable: value(body.Requestable), ApprovalsRequired: value(body.ApprovalsRequired),
-		DirectAdd: value(body.DirectAdd), ExpectedRevision: revision})
+		DirectAdd: value(body.DirectAdd), TimeLimit: body.limit(), ExpectedRevision: revision})
 	if err != nil {
 		a.writeError(w, r, err)
 		return

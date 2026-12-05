@@ -19,6 +19,7 @@ import (
 
 	"grant/internal/accountconfig"
 	p "grant/internal/accountprotocol"
+	"grant/internal/listen"
 	"grant/web"
 )
 
@@ -132,38 +133,16 @@ func clientIP(r *http.Request, c accountconfig.Config) (ip netip.Addr, rule, det
 	if len(r.Header.Values("X-Forwarded-Host")) != 1 || r.Header.Get("X-Forwarded-Host") != c.Host {
 		return netip.Addr{}, refusedFwdHost, ""
 	}
-	// One header or several, each a comma-separated list, as proxies that
-	// append write them. Every entry must be an address: a chain with a
-	// value Grant can't read can't be trusted from that point on.
-	var chain []string
-	for _, value := range r.Header.Values("X-Forwarded-For") {
-		chain = append(chain, strings.Split(value, ",")...)
-	}
-	if len(chain) == 0 {
+	address, ok := listen.Visitor(r.Header.Values("X-Forwarded-For"), c.TrustedProxies)
+	if !ok {
 		return netip.Addr{}, refusedFor, ""
-	}
-	var address netip.Addr
-	for i := len(chain) - 1; i >= 0; i-- {
-		parsed, err := netip.ParseAddr(strings.TrimSpace(chain[i]))
-		if err != nil || parsed.Zone() != "" {
-			return netip.Addr{}, refusedFor, ""
-		}
-		address = parsed.Unmap()
-		if !trustedProxy(address, c) {
-			break
-		}
 	}
 	return address, "", ""
 }
 
 // trustedProxy reports whether address is in selfservice_ui.trusted_proxies.
 func trustedProxy(address netip.Addr, c accountconfig.Config) bool {
-	for _, prefix := range c.TrustedProxies {
-		if prefix.Contains(address) {
-			return true
-		}
-	}
-	return false
+	return listen.Trusted(address, c.TrustedProxies)
 }
 
 // staticAssets are the only files My account serves, with their types.
@@ -177,7 +156,8 @@ var routes = map[string]string{
 	"/": "GET", "/login": "GET POST", "/logout": "POST", "/account": "GET",
 	"/login/oidc": "POST", "/login/oidc/callback": "GET",
 	"/account/profile": "GET POST", "/account/session": "POST",
-	"/account/services": "GET", "/account/services/request": "POST", "/account/services/withdraw": "POST", "/account/email": "GET POST", "/account/password": "GET POST",
+	"/account/services": "GET", "/account/services/request": "POST", "/account/email": "GET POST", "/account/password": "GET POST",
+	"/account/requests": "GET", "/account/approvals": "GET", "/account/decided": "GET", "/account/theme": "POST",
 	"/forgot-password": "GET POST", "/reset-password": "GET", "/enroll": "GET", "/ready": "GET",
 	"/reset-password/status": "POST", "/reset-password/prove": "POST", "/reset-password/complete": "POST", "/reset-password/confirmation.js": "GET",
 	"/enroll/prove": "POST", "/enroll/complete": "POST", "/enroll/confirmation.js": "GET",
@@ -231,8 +211,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable.", http.StatusForbidden)
 		return
 	}
-	// Only the single sign-on callback carries a query: the provider's answer.
-	if r.URL.RawQuery != "" && (r.URL.Path != "/login/oidc/callback" || len(r.URL.RawQuery) > 4096) || r.URL.RawPath != "" || r.URL.IsAbs() || len(r.Trailer) != 0 {
+	// Only the single sign-on callback carries a query, the provider's answer,
+	// and the request lists, a search and a page number.
+	if r.URL.RawQuery != "" && (r.URL.Path != "/login/oidc/callback" || len(r.URL.RawQuery) > 4096) && !listQuery(r) ||
+		r.URL.RawPath != "" || r.URL.IsAbs() || len(r.Trailer) != 0 {
 		http.Error(w, "Invalid request.", 400)
 		return
 	}
@@ -245,7 +227,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid origin.", http.StatusForbidden)
 		return
 	}
-	method, known := routes[r.URL.Path]
+	method, known := routeMethods(r.URL.Path)
 	if !known || !strings.Contains(" "+method+" ", " "+r.Method+" ") {
 		http.Error(w, "Not found.", 404)
 		return
@@ -320,12 +302,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), budget)
 		defer cancel()
-		h.browser(w, r.WithContext(ctx), h.backend)
+		h.browser(&themed{ResponseWriter: w, theme: h.theme(r), organization: h.config.Organization}, r.WithContext(ctx), h.backend)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(503)
-	io.WriteString(w, `<!doctype html><html lang="en"><meta charset="utf-8"><title>Grant account</title><h1>Grant account</h1><p>My account is not enabled yet.</p></html>`)
+	io.WriteString(w, `<!doctype html><html lang="en"><meta charset="utf-8"><title>My account</title><h1>My account</h1><p>My account is not enabled yet.</p></html>`)
 }
 
 func Server(address string, handler http.Handler) *http.Server {

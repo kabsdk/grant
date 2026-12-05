@@ -1,18 +1,13 @@
-{{define "status_confirm"}}{{template "head" .}}
-{{$data := .Data}}
-<h1>{{if eq .Data.Status "disabled"}}Disable{{else}}Retire{{end}} <code>{{displayPath .Data.Name}}</code>?</h1>
-{{if eq .Data.Status "disabled"}}<p>Disabling pauses it. Its members and links stay, and come back when it is enabled again.</p>
-{{else if eq .Data.Kind "domain"}}<p>Retiring a domain ends its owners and delegations. Restoring brings it back empty.</p>
-{{else}}<p>Retiring removes all its members and links, and cancels pending requests. Restoring brings it back empty, with the same name and number.</p>{{end}}
-{{with .Data.Contents}}{{if or .Subdomains .Users .Groups .Roles}}<section><h2>Still inside</h2>
-<p>{{len .Subdomains}} subdomains, {{len .Users}} users, {{len .Groups}} groups, {{len .Roles}} roles. Move them out first, or retire everything inside together with the domain.</p>
-<ul class="compact-list">{{range .Subdomains}}<li>domain <code>{{.Name}}</code></li>{{end}}{{range .Users}}<li>user <code>{{.Name}}</code></li>{{end}}{{range .Groups}}<li>group <code>{{.Name}}</code></li>{{end}}{{range .Roles}}<li>role <code>{{.Name}}</code></li>{{end}}</ul></section>{{end}}{{end}}
-<section><h2>Who loses what</h2>
-{{if .Data.Impact.Losses}}<p>{{.Data.Impact.Users}} {{if eq .Data.Impact.Users 1}}user loses{{else}}users lose{{end}} access{{if and .Data.Contents (eq .Data.Kind "domain")}} if everything inside is retired{{end}}:</p>
-<table><thead><tr><th>User</th><th>Loses</th></tr></thead><tbody>{{range .Data.Impact.Losses}}<tr><td><code>{{.Username}}</code></td><td>{{.Type}} <code>{{.Name}}</code></td></tr>{{end}}</tbody></table>
-{{else}}<p>Nobody loses anything.</p>{{end}}
-</section>
-<form method="post" action="{{.Data.Action}}">{{template "csrf" .}}<input type="hidden" name="revision" value="{{.Data.Revision}}"><input type="hidden" name="status" value="{{.Data.Status}}">
-{{with .Data.Contents}}{{if or .Subdomains .Users .Groups .Roles}}<label class="check"><input type="checkbox" name="retire_contents" value="true" required> Also retire everything inside</label>{{end}}{{end}}
-<div class="actions"><button class="danger">{{if eq .Data.Status "disabled"}}Disable{{else}}Retire{{end}}</button><a href="{{.Data.BackURL}}">Cancel</a></div></form>
+{{/* Before disabling or retiring: what happens, in counts; who loses what only when asked. */}}
+{{define "status_confirm"}}{{template "head" .}}{{$d := .Data}}{{$dis := eq $d.Status "disabled"}}{{$inside := and $d.Contents (not $d.Contents.Empty)}}
+<div class="tb"><div class="tb-t"><h1>{{if $dis}}Disable{{else}}Retire{{end}} {{displayPath $d.Name}}?</h1></div></div>
+<div class="panel pad"><p class="lead">{{if $dis}}Disabling pauses it. Its members and links stay, and come back when it is enabled again.{{else if eq $d.Kind "domain"}}Retiring a domain ends its owners and delegations. Restoring brings it back empty.{{else}}Retiring removes all its members and links, and cancels pending requests. Restoring brings it back empty, with the same name and number.{{end}}</p>
+<ul class="loses">{{if $inside}}{{with $d.Contents}}<li>Still inside: {{plural (len .Subdomains) "subdomain" "subdomains"}}, {{plural (len .Users) "service account" "service accounts"}}, {{plural (len .Groups) "group" "groups"}}, {{plural (len .Roles) "role" "roles"}}</li>{{end}}{{end}}
+<li>{{if $d.Impact.Users}}{{plural $d.Impact.Users "account loses" "accounts lose"}} access{{if $inside}} if everything inside is retired too{{end}}{{else}}Nobody loses anything{{end}}</li></ul>
+{{if $d.Impact.Losses}}<details class="reveal"><summary>Who loses what</summary><table class="fixed"><thead><tr><th style="width:24%">Account</th><th class="num" style="width:150px">Groups and roles</th><th>Loses</th></tr></thead><tbody>
+{{range $d.Losers}}<tr><td class="cut"><a class="nm" href="/users/{{.Username}}">{{.Username}}</a></td><td class="num">{{len .Names}}</td><td class="cut muted" title="{{join .Names ", "}}">{{join .Names ", "}}</td></tr>{{end}}</tbody></table></details>{{end}}
+{{if $inside}}{{with $d.Contents}}<details class="reveal"><summary>What is inside</summary><ul class="plainlist">{{range .Subdomains}}<li>Domain <code>{{.Name}}</code></li>{{end}}{{range .Users}}<li>Service account <code>{{.Name}}</code></li>{{end}}{{range .Groups}}<li>Group <code>{{.Name}}</code></li>{{end}}{{range .Roles}}<li>Role <code>{{.Name}}</code></li>{{end}}</ul></details>{{end}}{{end}}
+<form method="post" action="{{$d.Action}}">{{template "csrf" .}}<input type="hidden" name="revision" value="{{$d.Revision}}"><input type="hidden" name="status" value="{{$d.Status}}">
+{{if $inside}}<p><label class="check"><input type="checkbox" name="retire_contents" value="true" required> Also retire everything inside</label></p>{{end}}
+<div class="btnrow"><button class="dangerous">{{if $dis}}Disable{{else}}Retire{{end}}</button><a class="button" href="{{$d.BackURL}}">Cancel</a></div></form></div>
 {{template "foot" .}}{{end}}

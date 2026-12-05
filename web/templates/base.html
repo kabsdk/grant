@@ -1,16 +1,40 @@
-{{define "head"}}<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Title}} · Grant</title><link rel="stylesheet" href="/static/style.css"></head><body>
-<header class="top"><div class="top-in"><a class="brand" href="/"><span class="mark" aria-hidden="true">G</span>Grant <small>{{if .SelfService}}My account{{else}}Management{{end}}</small></a>
-{{if .Actor}}{{if .SelfService}}<nav class="mainnav" aria-label="Primary navigation"><a href="/account">My account</a><a href="/account/services">Services</a></nav>
-{{else}}<nav class="mainnav actions" aria-label="Primary navigation"><a href="/users">Users</a><a href="/groups">Groups</a><a href="/roles">Roles</a><a href="/services">Services</a><a href="/domains">Domains</a><a href="/approvals">Approvals</a><a href="/requests">Requests</a>{{if .IsAdmin}}<details class="nav-dropdown"><summary>System</summary><div class="nav-submenu"><a href="/settings/password-rules">Password rules</a><a href="/operations/ldap">Directory sync</a><a href="/operations/ldap/explorer">Directory explorer</a></div></details>{{end}}</nav>{{end}}
-<div class="session"><code>{{.Actor.Username}}</code>{{if .IsAdmin}} <span class="tag">root owner</span>{{end}}<form method="post" action="/logout">{{template "csrf" .}}<button class="link-button">Sign out</button></form></div>{{end}}</div></header><main class="wrap">{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}{{end}}
+{{define "head"}}<!doctype html><html lang="en"{{with .Theme}} data-theme="{{.}}"{{end}}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Title}} · Grant</title><link rel="stylesheet" href="/static/style.css"><script src="/static/app.js" defer></script><noscript><style>tr.folded{display:table-row}.twist .ic{visibility:hidden}</style></noscript></head><body>
+<header class="top"><div class="top-in"><a class="brand" href="/"><span class="mark" aria-hidden="true">G</span>Grant <small>Management</small></a>
+{{if .Actor}}{{$nav := .Nav}}<nav class="mainnav" aria-label="Main">
+<a href="/people"{{if eq $nav "people"}} aria-current="page"{{end}}>People</a>
+<a href="/service-accounts"{{if eq $nav "service-accounts"}} aria-current="page"{{end}}>Service accounts</a>
+<a href="/groups"{{if eq $nav "groups"}} aria-current="page"{{end}}>Groups</a>
+<a href="/roles"{{if eq $nav "roles"}} aria-current="page"{{end}}>Roles</a>
+<a href="/services"{{if eq $nav "services"}} aria-current="page"{{end}}>Services</a>
+<a href="/domains"{{if eq $nav "domains"}} aria-current="page"{{end}}>Domains</a>
+<a href="/requests"{{if eq $nav "requests"}} aria-current="page"{{end}}>Requests{{with .Frame.Waiting}}<span class="nb" title="{{.}} waiting for you">{{.}}</span>{{end}}</a>
+{{if .IsAdmin}}<a href="/activity"{{if eq $nav "activity"}} aria-current="page"{{end}}>Activity</a>
+<details class="menu sys"><summary{{if or (eq $nav "sync") (eq $nav "explorer") (eq $nav "rules")}} class="on"{{end}}>System{{template "syncdot" .Frame.SyncStatus}}{{icon "down" "caret"}}</summary><div class="menu-list">
+<a class="mi" href="/operations/ldap"{{if eq $nav "sync"}} aria-current="page"{{end}}><span>Directory sync</span>{{template "syncstate" .Frame.SyncStatus}}</a>
+<a class="mi" href="/operations/ldap/explorer"{{if eq $nav "explorer"}} aria-current="page"{{end}}><span>Directory explorer</span></a>
+<a class="mi" href="/settings/password-rules"{{if eq $nav "rules"}} aria-current="page"{{end}}><span>Password rules</span></a>
+</div></details>{{end}}
+</nav>
+<a class="search-btn" href="/search" data-palette aria-keyshortcuts="Control+K">{{icon "search"}}<span>Search</span><kbd>Ctrl K</kbd></a>
+<details class="menu me"><summary class="who"><code>{{.Actor.Username}}</code>{{if .IsAdmin}}<span class="tag">Root owner</span>{{end}}{{icon "down" "caret"}}</summary><div class="menu-list right">
+{{if .AccountURL}}<a class="mi" href="{{.AccountURL}}/account">{{icon "account"}}My account</a><hr>{{end}}
+<form method="post" action="/theme">{{template "csrf" .}}<input type="hidden" name="next" value="{{.Path}}">
+<button class="mi" name="theme" value="system" aria-pressed="{{if eq .Theme ""}}true{{else}}false{{end}}">{{icon "monitor"}}System look</button>
+<button class="mi" name="theme" value="light" aria-pressed="{{if eq .Theme "light"}}true{{else}}false{{end}}">{{icon "sun"}}Light</button>
+<button class="mi" name="theme" value="dark" aria-pressed="{{if eq .Theme "dark"}}true{{else}}false{{end}}">{{icon "moon"}}Dark</button></form><hr>
+<form method="post" action="/logout">{{template "csrf" .}}<button class="mi">{{icon "out"}}Sign out</button></form>
+</div></details>{{end}}
+</div></header>
+<main class="page">{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}{{with .Notice}}<p class="notice ok" role="status">{{.}}</p>{{end}}{{end}}
 {{define "foot"}}</main></body></html>{{end}}
 {{define "csrf"}}<input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}
-{{define "status"}}<span class="tag {{.}}">{{.}}</span>{{end}}
-{{define "builtin"}}<span class="tag builtin" title="Part of Grant: it can't be renamed, moved or retired">Built-in</span>{{end}}
-{{define "empty"}}<p class="muted-text">None.</p>{{end}}
-{{define "lifecycle"}}<section><h2>Status</h2>
-{{if eq .Status "active"}}<div class="actions"><a class="button secondary" href="{{.Base}}/status?to=disabled">Disable…</a><a class="button secondary" href="{{.Base}}/status?to=retired">Retire…</a></div><p class="muted-text">Disabling pauses it and keeps its members and links. Retiring removes them. Both show who loses what first.</p>
-{{else if eq .Status "disabled"}}<div class="actions"><form method="post" action="{{.Base}}/status"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="revision" value="{{.Revision}}"><input type="hidden" name="status" value="active"><button>Enable</button></form><a class="button secondary" href="{{.Base}}/status?to=retired">Retire…</a></div><p class="muted-text">Disabled: it keeps its members and links, but gives nothing until it is enabled.</p>
-{{else}}<form method="post" action="{{.Base}}/status"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="revision" value="{{.Revision}}"><input type="hidden" name="status" value="active"><button>Restore</button></form><p class="muted-text">Retired: its members and links were removed. Restoring brings it back empty, with the same name and number. Names are never reused.</p>{{end}}
-</section>{{end}}
-{{define "settings"}}<p><strong>Requests:</strong> {{if .Requestable}}anyone may request it; {{.ApprovalsRequired}} approval{{if ne .ApprovalsRequired 1}}s{{end}} needed{{else}}not requestable{{end}}. {{if .DirectAdd}}Owners may also add members directly.{{else}}Members only come through approved requests.{{end}}</p>{{end}}
+{{define "syncdot"}}{{if or (eq . "failed") (eq . "degraded")}} <span class="sdot err" title="The directory sync has problems"></span>{{end}}{{end}}
+{{define "syncstate"}}{{if eq . "failed"}}<span class="pill err">Failing</span>{{else if eq . "degraded"}}<span class="pill warn">Degraded</span>{{else if eq . "running"}}<span class="pill accent">Running</span>{{else if eq . "disabled"}}<span class="pill">Off</span>{{else if .}}<span class="sdot" title="In sync"></span>{{end}}{{end}}
+{{/* A status as a badge: lists show only what isn't active; an item shows its status always. */}}
+{{define "status"}}{{if eq . "active"}}<span class="pill ok">Active</span>{{else if eq . "retired"}}<span class="pill err">Retired</span>{{else if eq . "disabled"}}<span class="pill warn">Disabled</span>{{else if eq . "pending"}}<span class="pill warn">Pending</span>{{else if eq . "approved"}}<span class="pill ok">Approved</span>{{else if eq . "rejected"}}<span class="pill err">Rejected</span>{{else if eq . "cancelled"}}<span class="pill">Cancelled</span>{{else if eq . "succeeded"}}<span class="pill ok">Succeeded</span>{{else if eq . "failed"}}<span class="pill err">Failed</span>{{else if eq . "degraded"}}<span class="pill warn">Degraded</span>{{else if eq . "running"}}<span class="pill accent">Running</span>{{else}}<span class="pill">{{.}}</span>{{end}}{{end}}
+{{define "pill"}}{{if ne . "active"}}{{template "status" .}}{{end}}{{end}}
+{{define "builtin"}}<span class="pill" title="Part of Grant: it can't be renamed, moved or retired">Built-in</span>{{end}}
+{{define "empty"}}<p class="empty">None.</p>{{end}}
+{{define "settings"}}{{if .Requestable}}<span class="nw">Requestable · {{.ApprovalsRequired}} approval{{if ne .ApprovalsRequired 1}}s{{end}}</span>{{else}}<span class="muted nw">Not requestable</span>{{end}}{{end}}
+{{/* The page title row: a heading, a count, tools, and the actions on the right. */}}
+{{define "back"}}<div class="sh-top"><a class="back" href="{{.URL}}">{{icon "back"}}{{.Label}}</a></div>{{end}}

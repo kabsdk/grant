@@ -5,12 +5,14 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	p "grant/internal/accountprotocol"
+	"grant/internal/accountstate"
 )
 
 const correctPassword = "  é 🔑 � correct  "
@@ -163,5 +165,19 @@ func TestKnownBrowserSignsInWhileLocked(t *testing.T) {
 	var left int
 	if err := f.pool.QueryRow(context.Background(), `SELECT count(*) FROM account_known_browsers`).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("a forgotten browser is still stored: %d", left)
+	}
+}
+
+// A directory that doesn't answer says so, counts nothing against the
+// name, and needs nothing from the person but waiting.
+func TestSignInSaysTheDirectoryIsUnreachable(t *testing.T) {
+	f := accountSetup(t, verifyFunc(func(context.Context, string, string) error {
+		return fmt.Errorf("dial: %w", accountstate.ErrDirectoryUnavailable)
+	}))
+	_, err := f.signIn(t, "profile_person", correctPassword, "")
+	code(t, err, "directory_unavailable")
+	var failures int
+	if err := f.pool.QueryRow(context.Background(), `SELECT count(*) FROM login_throttles WHERE identifier_hash=$1`, throttleKey("profile_person")).Scan(&failures); err != nil || failures != 0 {
+		t.Fatal("an unreachable directory counted a failure:", failures, err)
 	}
 }

@@ -1,9 +1,15 @@
-{{define "service_form"}}{{template "head" .}}
-<h1>{{if .Data.Edit}}Edit <code>{{.Data.Name}}</code>{{else}}Create service{{end}}</h1><form method="post" class="resource-form">{{template "csrf" .}}
-{{if .Data.Edit}}<input type="hidden" name="revision" value="{{.Data.Revision}}"><input type="hidden" name="name" value="{{.Data.Name}}">
-{{else}}<label for="name">Name</label><input id="name" name="name" required value="{{.Data.Name}}" placeholder="chat" maxlength="63" pattern="[a-z0-9][a-z0-9._\-]{0,62}" autocomplete="off" aria-describedby="name-help"><p id="name-help" class="muted-text">Lowercase, unique among services, and never changes. The API uses it.</p>{{end}}
-<label for="domain">Domain</label><select id="domain" name="domain">{{range .Data.Domains}}<option value="{{.Path}}" {{if eq $.Data.Domain .Path}}selected{{end}}>{{displayPath .Path}}</option>{{end}}</select><p class="muted-text">Its owners edit the service.{{if .Data.Edit}} Choosing another domain moves it.{{end}}</p>
-<label for="display_name">Display name</label><input id="display_name" name="display_name" required value="{{.Data.DisplayName}}" placeholder="Chat">
-<label for="description">Description</label><textarea id="description" name="description" placeholder="Team chat in the browser and on your phone.">{{.Data.Description}}</textarea>
-<label for="url">Address (optional)</label><input id="url" name="url" type="url" value="{{.Data.URL}}" placeholder="https://chat.example.org" aria-describedby="url-help"><p id="url-help" class="muted-text">Where people use it. My account links to it.</p>
-<div class="actions"><button type="submit">Save</button><a href="{{.Data.CancelURL}}">Cancel</a></div></form>{{template "foot" .}}{{end}}
+{{/* Creating a service, or changing one. */}}
+{{define "service_form"}}{{template "head" .}}{{$d := .Data}}
+{{if $d.Edit}}{{template "taskhead" (dict "URL" $d.CancelURL "Label" $d.Title "Title" (printf "Edit %s" $d.Title))}}
+{{else}}<div class="tb"><div class="tb-t"><h1>Create service</h1></div></div>{{end}}
+<div class="panel pad"><form class="form" method="post">{{template "csrf" .}}
+{{if $d.Edit}}<input type="hidden" name="revision" value="{{$d.Revision}}"><input type="hidden" name="name" value="{{$d.Name}}">{{end}}
+<label class="l" for="domain">Domain</label><div><select id="domain" name="domain">{{range $d.Domains}}{{if ne .Path "ldap"}}<option value="{{.Path}}"{{if eq $d.Domain .Path}} selected{{end}}>{{indent .Path}}{{.DisplayName}}</option>{{end}}{{end}}</select><div class="hint">Its owners edit the service.{{if $d.Edit}} Choosing another domain moves it.{{end}}</div></div>
+{{if not $d.Edit}}<label class="l" for="name">Name</label><div><input type="text" id="name" name="name" value="{{$d.Name}}" placeholder="chat" required maxlength="63" pattern="[a-z0-9][a-z0-9._\-]{0,62}" autocomplete="off"><div class="hint">Lowercase and unique. It never changes; the API uses it.</div></div>{{end}}
+<label class="l" for="display_name">Display name</label><div><input type="text" id="display_name" name="display_name" value="{{$d.DisplayName}}" placeholder="Chat" required></div>
+<label class="l" for="description">Description</label><div><textarea id="description" name="description" rows="3" placeholder="Team chat in the browser and on your phone.">{{$d.Description}}</textarea></div>
+<label class="l" for="url">Address</label><div><input type="url" id="url" name="url" value="{{$d.URL}}" placeholder="https://chat.example.org"><div class="hint">Optional. Where people use it; My account links to it.</div></div>
+{{if $d.Edit}}<span class="l">My account</span><div><label class="check"><input type="checkbox" name="shown" value="1"{{if $d.Shown}} checked{{end}}>Show it in My account</label></div>
+<span class="l">Name</span><div class="ro"><code>{{$d.Name}}</code><div class="hint">It never changes; the API uses it.</div></div>{{end}}
+<span></span><div class="formacts"><button class="primary">{{if $d.Edit}}Save{{else}}Create service{{end}}</button><a class="button" href="{{$d.CancelURL}}">Cancel</a></div></form></div>
+{{template "foot" .}}{{end}}

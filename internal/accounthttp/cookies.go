@@ -36,7 +36,7 @@ func Cookie(family p.Family, token p.Secret, expires time.Time) (*http.Cookie, e
 // Redirect permits only declared local browser destinations and never a
 // caller-provided absolute, scheme-relative, encoded or query-bearing URL.
 func Redirect(w http.ResponseWriter, r *http.Request, path string) error {
-	if method, ok := routes[path]; !ok || !strings.Contains(" "+method+" ", " GET ") || path == "/ready" {
+	if method, ok := routeMethods(path); !ok || !strings.Contains(" "+method+" ", " GET ") || path == "/ready" {
 		return errors.New("invalid account destination")
 	}
 	http.Redirect(w, r, path, http.StatusSeeOther)

@@ -3,6 +3,9 @@ package application
 import (
 	"context"
 	"errors"
+	"time"
+
+	"grant/internal/change"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -25,8 +28,19 @@ type RelationshipResult struct {
 	ID     string
 }
 
-type UserGroupCommand struct{ UserID, GroupID string }
-type UserRoleCommand struct{ UserID, RoleID string }
+// UserGroupCommand adds a user to a group or removes them. EndsOn is the last
+// day of a new membership: nil gives the group's time limit from today, or no
+// end when it has none. Removing ignores it.
+type UserGroupCommand struct {
+	UserID, GroupID string
+	EndsOn          *time.Time
+}
+
+// UserRoleCommand is UserGroupCommand for roles.
+type UserRoleCommand struct {
+	UserID, RoleID string
+	EndsOn         *time.Time
+}
 
 // GroupGrantCommand means members of the source group also receive the
 // granted group: the source includes it.
@@ -35,8 +49,14 @@ type GroupGrantCommand struct{ SourceGroupID, GrantedGroupID string }
 // RoleGroupGrantCommand means the role gives the group.
 type RoleGroupGrantCommand struct{ SourceRoleID, GrantedGroupID string }
 
-type UserGroupNameCommand struct{ Username, GroupName string }
-type UserRoleNameCommand struct{ Username, RoleName string }
+type UserGroupNameCommand struct {
+	Username, GroupName string
+	EndsOn              *time.Time
+}
+type UserRoleNameCommand struct {
+	Username, RoleName string
+	EndsOn             *time.Time
+}
 type GroupGrantNameCommand struct{ GroupName, GrantedGroupName string }
 type RoleGroupNameCommand struct{ RoleName, GroupName string }
 
@@ -50,6 +70,13 @@ type relationSpec struct {
 	leftName, rightName             string
 	leftNameColumn, rightNameColumn string
 	eventPrefix                     string
+	// endsOn is the last day a new membership asks for.
+	endsOn *time.Time
+}
+
+func (spec relationSpec) until(endsOn *time.Time) relationSpec {
+	spec.endsOn = endsOn
+	return spec
 }
 
 func (spec relationSpec) membership() bool { return spec.leftKind == "user" }
@@ -107,10 +134,10 @@ func roleGroupSpec(roleID, roleName, groupID, groupName string) relationSpec {
 }
 
 func (s *Service) AddUserToGroup(ctx context.Context, cmd UserGroupCommand) (RelationshipResult, error) {
-	return s.ensureRelationship(ctx, membershipSpec(cmd.UserID, "", cmd.GroupID, ""))
+	return s.ensureRelationship(ctx, membershipSpec(cmd.UserID, "", cmd.GroupID, "").until(cmd.EndsOn))
 }
 func (s *Service) AddUserToGroupByName(ctx context.Context, cmd UserGroupNameCommand) (RelationshipResult, error) {
-	return s.ensureRelationship(ctx, membershipSpec("", cmd.Username, "", cmd.GroupName))
+	return s.ensureRelationship(ctx, membershipSpec("", cmd.Username, "", cmd.GroupName).until(cmd.EndsOn))
 }
 func (s *Service) RemoveUserFromGroup(ctx context.Context, cmd UserGroupCommand) (RelationshipResult, error) {
 	return s.endRelationship(ctx, membershipSpec(cmd.UserID, "", cmd.GroupID, ""))
@@ -119,10 +146,10 @@ func (s *Service) RemoveUserFromGroupByName(ctx context.Context, cmd UserGroupNa
 	return s.endRelationship(ctx, membershipSpec("", cmd.Username, "", cmd.GroupName))
 }
 func (s *Service) AssignRoleToUser(ctx context.Context, cmd UserRoleCommand) (RelationshipResult, error) {
-	return s.ensureRelationship(ctx, assignmentSpec(cmd.UserID, "", cmd.RoleID, ""))
+	return s.ensureRelationship(ctx, assignmentSpec(cmd.UserID, "", cmd.RoleID, "").until(cmd.EndsOn))
 }
 func (s *Service) AssignRoleToUserByName(ctx context.Context, cmd UserRoleNameCommand) (RelationshipResult, error) {
-	return s.ensureRelationship(ctx, assignmentSpec("", cmd.Username, "", cmd.RoleName))
+	return s.ensureRelationship(ctx, assignmentSpec("", cmd.Username, "", cmd.RoleName).until(cmd.EndsOn))
 }
 func (s *Service) RemoveRoleFromUser(ctx context.Context, cmd UserRoleCommand) (RelationshipResult, error) {
 	return s.endRelationship(ctx, assignmentSpec(cmd.UserID, "", cmd.RoleID, ""))
@@ -162,12 +189,13 @@ func (s *Service) RemoveRoleGroupGrantByName(ctx context.Context, cmd RoleGroupN
 type targetSettings struct {
 	name, status       string
 	directAdd, builtin bool
+	timeLimit          string
 }
 
 func loadTargetSettings(ctx context.Context, tx pgx.Tx, table, kind, id string) (targetSettings, error) {
 	var settings targetSettings
-	err := tx.QueryRow(ctx, `SELECT name,status,direct_add,builtin FROM `+table+` WHERE id=$1 FOR SHARE`, id).
-		Scan(&settings.name, &settings.status, &settings.directAdd, &settings.builtin)
+	err := tx.QueryRow(ctx, `SELECT name,status,direct_add,builtin,COALESCE(time_limit,'') FROM `+table+` WHERE id=$1 FOR SHARE`, id).
+		Scan(&settings.name, &settings.status, &settings.directAdd, &settings.builtin, &settings.timeLimit)
 	return settings, databaseError(scanNotFound(err, kind), kind)
 }
 
@@ -187,6 +215,21 @@ func authorizeRelation(ctx context.Context, tx pgx.Tx, spec relationSpec, leftID
 		return err
 	}
 	return authorizeObject(ctx, tx, ActionManageCatalog, spec.rightKind, rightID)
+}
+
+// selfGiven reports whether the actor is giving userID's access to
+// themself, and refuses it unless they are a root owner: nobody else gives
+// access to themself, however much they manage. They ask, like everyone else.
+func selfGiven(ctx context.Context, tx pgx.Tx, userID string) (bool, error) {
+	if actor := change.Actor(ctx); actor == "" || actor != userID {
+		return false, nil
+	}
+	if err := authorize(ctx, tx, ActionAdministerSystem, RootScope()); IsKind(err, KindForbidden) {
+		return true, &AppError{Kind: KindForbidden, Message: "nobody but a root owner gives access to themself: ask for it instead"}
+	} else if err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 func (s *Service) ensureRelationship(ctx context.Context, spec relationSpec) (RelationshipResult, error) {
@@ -219,7 +262,12 @@ func (s *Service) ensureRelationship(ctx context.Context, spec relationSpec) (Re
 		if target.status != "active" {
 			return &AppError{Kind: KindConflict, Message: target.name + " must be active"}
 		}
+		var endsOn *time.Time
+		self := false
 		if spec.membership() {
+			if self, err = selfGiven(ctx, tx, leftID); err != nil {
+				return err
+			}
 			if err := requireActive(ctx, tx, "users", "user", leftID); err != nil {
 				return err
 			}
@@ -233,6 +281,9 @@ func (s *Service) ensureRelationship(ctx context.Context, spec relationSpec) (Re
 			// approved request, even by its owners.
 			if !target.directAdd {
 				return &AppError{Kind: KindGoverned, Message: target.name + " takes requests only; submit an access request"}
+			}
+			if endsOn, err = chooseEnd(target.name, target.timeLimit, spec.endsOn, Today()); err != nil {
+				return err
 			}
 		} else {
 			source, err := loadTargetSettings(ctx, tx, spec.leftTable, spec.leftKind, leftID)
@@ -265,7 +316,14 @@ func (s *Service) ensureRelationship(ctx context.Context, spec relationSpec) (Re
 		}
 		query = `INSERT INTO ` + spec.table + ` (` + spec.leftColumn + `,` + spec.rightColumn + `) VALUES ($1,$2)
 			ON CONFLICT (` + spec.leftColumn + `,` + spec.rightColumn + `) WHERE ended_at IS NULL DO NOTHING RETURNING id::text`
-		err = tx.QueryRow(ctx, query, leftID, rightID).Scan(&result.ID)
+		args := []any{leftID, rightID}
+		if spec.membership() {
+			query = `INSERT INTO ` + spec.table + ` (` + spec.leftColumn + `,` + spec.rightColumn + `,ends_on,end_set_at,created_by)
+				VALUES ($1,$2,$3::date,CASE WHEN $3::date IS NULL THEN NULL ELSE transaction_timestamp() END,NULLIF($4,'')::uuid)
+				ON CONFLICT (` + spec.leftColumn + `,` + spec.rightColumn + `) WHERE ended_at IS NULL DO NOTHING RETURNING id::text`
+			args = append(args, endsOn, change.Actor(ctx))
+		}
+		err = tx.QueryRow(ctx, query, args...).Scan(&result.ID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return tx.QueryRow(ctx, `SELECT id::text FROM `+spec.table+` WHERE `+spec.leftColumn+`=$1 AND `+spec.rightColumn+`=$2 AND ended_at IS NULL`,
 				leftID, rightID).Scan(&result.ID)
@@ -274,7 +332,11 @@ func (s *Service) ensureRelationship(ctx context.Context, spec relationSpec) (Re
 			return databaseError(err, "relationship")
 		}
 		result.Status = Added
-		return s.record(ctx, tx, spec.eventPrefix+".added", map[string]string{spec.leftColumn: leftID, spec.rightColumn: rightID, "relationship_id": result.ID})
+		data := map[string]string{spec.leftColumn: leftID, spec.rightColumn: rightID, "relationship_id": result.ID, "ends_on": dayText(endsOn)}
+		if self {
+			data["self_given"] = "true"
+		}
+		return s.record(ctx, tx, spec.eventPrefix+".added", data)
 	})
 	return result, err
 }

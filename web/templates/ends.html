@@ -1,0 +1,30 @@
+{{/* When access ends. "howlong" is a choice of how long, from a howLongData: a select named how_long, and a
+   date field named ends_on that shows only for "Until a date…" once the page has script. */}}
+{{define "howlong"}}<span class="hl"><select name="how_long"{{with .ID}} id="{{.}}"{{end}} class="hl-sel" aria-label="How long">{{range .Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select><input type="date" name="ends_on" class="hl-d" min="{{.Min}}"{{with .Max}} max="{{.}}"{{end}} value="{{.Date}}" aria-label="Last day"{{if not .DateChosen}} data-hl-hidden{{end}}></span>{{end}}
+
+{{/* An end: its day, with how soon in a tooltip; No end when there is none. Takes a *time.Time. */}}
+{{define "ends"}}{{if .}}<span class="nw"{{with endsTitle .}} title="{{.}}"{{end}}>{{.Format "2006-01-02"}}</span>{{else}}<span class="muted">No end</span>{{end}}{{end}}
+
+{{/* The end of what was given directly, as the link that changes it. Takes URL, End and Label. */}}
+{{define "endlink"}}<a class="endb" href="{{.URL}}" aria-label="Change when {{.Label}}'s access ends">{{template "ends" .End}}{{icon "pen"}}</a>{{end}}
+
+{{define "access_end"}}{{template "head" .}}{{$d := .Data}}
+<div class="tb"><div class="tb-t"><h1>Change when access ends</h1></div></div>
+<div class="panel pad"><p class="lead">{{$d.AccountName}} has <a class="nm" href="/{{$d.Kind}}s/{{$d.TargetName}}">{{$d.TargetName}}</a> directly {{if $d.Current}}until {{$d.Current.Format "2006-01-02"}}{{else}}with no end{{end}}.{{if $d.Kept}} Also through <a class="nm" href="/{{if $d.KeptRole}}roles{{else}}groups{{end}}/{{$d.KeptVia}}">{{$d.KeptVia}}</a>, {{if $d.KeptEnds}}until {{$d.KeptEnds.Format "2006-01-02"}}{{else}}with no end{{end}}; this doesn't change that.{{end}}</p>
+<form class="form" method="post">{{template "csrf" .}}<input type="hidden" name="next" value="{{$d.Next}}">
+<label class="l" for="how_long">From today</label><div>{{template "howlong" $d.HowLong}}
+{{with $d.HowLong.LimitText}}<div class="hint">{{.}} at most for {{$d.TargetTitle}}.</div>{{end}}{{if not $d.DirectAdd}}<div class="hint">{{$d.TargetTitle}} takes requests only, so here its end can only move earlier.</div>{{end}}</div>
+<span></span><div class="formacts"><button class="primary">Change end</button><a class="button" href="{{$d.Next}}">Cancel</a></div>
+</form></div>
+{{template "foot" .}}{{end}}
+
+{{/* Before a shorter time limit moves the end of longer direct access: how many, to when, and the service
+   accounts, which get no reminder. Cancel saves nothing. */}}
+{{define "shorten_confirm"}}{{template "head" .}}{{$d := .Data}}{{$n := $d.Over.Accounts}}
+<div class="tb"><div class="tb-t"><h1>Shorten access for {{plural $n "account" "accounts"}}?</h1></div></div>
+<div class="panel pad"><p class="lead">{{plural $n "account has" "accounts have"}} {{$d.Title}} directly for longer than {{$d.LimitText}}, or with no end. Their access will end on {{$d.Ends}}, {{$d.LimitText}} from today. Nobody loses it today.</p>
+<p class="para">A longer limit later won't move their ends back.</p>
+{{if $d.Over.Services}}<ul class="loses"><li>{{if eq $d.Over.ServiceCount 1}}A service account gets{{else}}Service accounts get{{end}} no reminder email: <span class="inl">{{range $d.Over.Services}}<code>{{.}}</code>{{end}}{{if gt $d.Over.ServiceCount (len $d.Over.Services)}}<span class="muted">and {{sub $d.Over.ServiceCount (len $d.Over.Services)}} more</span>{{end}}</span></li></ul>{{end}}
+<form method="post" action="{{$d.Action}}">{{template "csrf" .}}<input type="hidden" name="shorten" value="yes">{{range $d.Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+<div class="btnrow"><button class="primary">Save and shorten</button><a class="button" href="{{$d.BackURL}}">Cancel</a></div></form></div>
+{{template "foot" .}}{{end}}

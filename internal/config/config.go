@@ -11,11 +11,14 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	ldap "github.com/go-ldap/ldap/v3"
 
@@ -39,11 +42,24 @@ type Config struct {
 	ServiceAccountKey *passwordkey.Key
 	// POSIXIDMin and POSIXIDMax are 0 when unset.
 	POSIXIDMin, POSIXIDMax int
+	// HomeBase, Shell and ServiceShell are posix_defaults, empty when unset.
+	HomeBase, Shell, ServiceShell string
+	// ReservedUsernames are refused for new accounts, besides the system
+	// accounts Grant always refuses.
+	ReservedUsernames []string
 	// LDAP is the directory Grant publishes to and always syncs with.
 	LDAP        ldapreconcile.Config
 	Management  Management
 	SelfService *SelfService
+	// SignInHistoryDays is how long history keeps sign-in events.
+	SignInHistoryDays int
+	// TimeZone is time_zone: the zone both sites and mail show times in.
+	// Nil is UTC.
+	TimeZone *time.Location
 }
+
+// DefaultSignInHistoryDays is CIS Controls 8.10's minimum for audit logs.
+const DefaultSignInHistoryDays = 90
 
 type Management struct {
 	PublicURL     string
@@ -56,6 +72,9 @@ type Management struct {
 	// SignIn.Method is empty when only the built-in administrator signs in.
 	SignIn              signin.Configuration
 	DatabaseConnections int32
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For names the
+	// visitor; empty when visitors connect to Grant directly.
+	TrustedProxies []netip.Prefix
 }
 
 type SelfService struct {
@@ -85,7 +104,22 @@ func Parse(data []byte, getenv func(string) (string, bool)) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Config{DatabaseURL: f.Database.URL, POSIXIDMin: f.POSIXIDs.Min, POSIXIDMax: f.POSIXIDs.Max}
+	c := &Config{DatabaseURL: f.Database.URL, POSIXIDMin: f.POSIXIDs.Min, POSIXIDMax: f.POSIXIDs.Max,
+		HomeBase: f.POSIXDefaults.HomeBase, Shell: f.POSIXDefaults.Shell, ServiceShell: f.POSIXDefaults.ServiceShell,
+		ReservedUsernames: f.ReservedUsernames, SignInHistoryDays: f.History.SignInDays}
+	if f.TimeZone != "" {
+		zone, err := time.LoadLocation(f.TimeZone)
+		if err != nil || f.TimeZone == "Local" {
+			return nil, fmt.Errorf("time_zone must be a time zone name such as Europe/Copenhagen or UTC")
+		}
+		c.TimeZone = zone
+	}
+	if c.SignInHistoryDays == 0 {
+		c.SignInHistoryDays = DefaultSignInHistoryDays
+	}
+	if c.SignInHistoryDays < 1 || c.SignInHistoryDays > 3650 {
+		return nil, errors.New("history.sign_in_days must be between 1 and 3650")
+	}
 	if c.DatabaseURL == "" {
 		return nil, errors.New("database.url is required")
 	}
@@ -127,8 +161,8 @@ func directory(s ldapSection) (*ldapreconcile.Config, error) {
 	c.UsersBaseDN, c.GroupsBaseDN, c.ServiceAccountsBaseDN = s.UsersBaseDN, s.GroupsBaseDN, s.ServiceAccountsBaseDN
 	c.AllowEmptyGroups = s.AllowEmptyGroups
 	c.AccountLockAttribute = s.AccountLockAttribute
-	if c.AccountLockAttribute != "" && c.AccountLockAttribute != "nsAccountLock" {
-		return nil, errors.New("ldap.account_lock_attribute must be nsAccountLock (389 DS), or omitted")
+	if c.AccountLockAttribute != "" && c.AccountLockAttribute != "nsAccountLock" && c.AccountLockAttribute != "pwdAccountLockedTime" {
+		return nil, errors.New("ldap.account_lock_attribute must be nsAccountLock (389 DS), pwdAccountLockedTime (OpenLDAP with ppolicy), or omitted")
 	}
 	if c.ServiceAccountsBaseDN == "" {
 		c.ServiceAccountsBaseDN = c.UsersBaseDN
@@ -210,6 +244,9 @@ func directory(s ldapSection) (*ldapreconcile.Config, error) {
 			return nil, fmt.Errorf("%s is not a valid DN", s.name)
 		}
 	}
+	if err := c.CheckSubtrees(); err != nil {
+		return nil, err
+	}
 	for _, s := range []setting{{"ldap.user_filter", c.UserFilter}, {"ldap.group_filter", c.GroupFilter}} {
 		if _, err := ldap.CompileFilter(s.value); err != nil || !strings.HasPrefix(s.value, "(") || !strings.HasSuffix(s.value, ")") {
 			return nil, fmt.Errorf("%s must be a parenthesized LDAP filter", s.name)
@@ -221,12 +258,6 @@ func directory(s ldapSection) (*ldapreconcile.Config, error) {
 	}
 	if c.RunTimeout, err = duration("ldap.sync.run_timeout", s.Sync.RunTimeout, c.RunTimeout, 10*time.Second); err != nil {
 		return nil, err
-	}
-	if s.Sync.MaxRemovalsPerRun != nil {
-		if *s.Sync.MaxRemovalsPerRun < 0 {
-			return nil, errors.New("ldap.sync.max_removals_per_run must be 0 or more")
-		}
-		c.MaxRemovalsPerRun = *s.Sync.MaxRemovalsPerRun
 	}
 	return &c, nil
 }
@@ -276,6 +307,9 @@ func managementSite(m management, d database) (Management, error) {
 	if c.AdminPassword == "" {
 		return c, errors.New("management_ui.admin_password is required")
 	}
+	if c.TrustedProxies, err = listen.Proxies("management_ui.trusted_proxies", m.TrustedProxies); err != nil {
+		return c, err
+	}
 	c.DatabaseConnections = 8
 	if d.ManagementConnections != 0 {
 		if d.ManagementConnections < 4 || d.ManagementConnections > 64 {
@@ -312,6 +346,12 @@ func selfServiceSite(s selfService, d database, directory ldapreconcile.Config, 
 	if c.Mail, err = accountmail.NewSMTP(s.Mail.SMTP, s.Mail.TLS, s.Mail.From, s.Mail.Username, s.Mail.Password); err != nil {
 		return nil, err
 	}
+	if org := s.Mail.Organization; utf8.RuneCountInString(org) > 64 || strings.TrimSpace(org) != org ||
+		strings.IndexFunc(org, unicode.IsControl) >= 0 {
+		return nil, errors.New("selfservice_ui.mail.organization must be a name of at most 64 characters, such as Example")
+	}
+	c.Mail.Organization = s.Mail.Organization
+	c.Site.Organization = s.Mail.Organization
 	if policyDN == "" {
 		policyDN = ldapreconcile.DefaultPasswordPolicyDN(directory.UsersBaseDN)
 	}
@@ -341,7 +381,7 @@ func signIn(name string, s signInSection, publicURL string) (signin.Configuratio
 	o := *s.OIDC
 	c.OIDC = signin.OIDCConfig{Issuer: o.Issuer, ClientID: o.ClientID, ClientSecret: o.ClientSecret,
 		RedirectURL: strings.TrimSuffix(publicURL, "/") + "/login/oidc/callback", UsernameClaim: o.UsernameClaim,
-		ProviderName: o.ProviderName, ForceLogin: o.ForceLogin}
+		ProviderName: o.ProviderName, ForceLogin: o.ForceLogin, RequiredACR: o.RequiredACR}
 	if c.OIDC.UsernameClaim == "" {
 		c.OIDC.UsernameClaim = "preferred_username"
 	}
@@ -356,6 +396,12 @@ func signIn(name string, s signInSection, publicURL string) (signin.Configuratio
 	u, err := url.Parse(o.Issuer)
 	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || u.Scheme != "https" && u.Scheme != "http" {
 		return c, fmt.Errorf("%s.oidc.issuer must be an http:// or https:// URL", name)
+	}
+	// Each value goes into acr_values, which spaces separate.
+	for _, value := range o.RequiredACR {
+		if value == "" || len(value) > 200 || strings.IndexFunc(value, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
+			return c, fmt.Errorf("%s.oidc.required_acr must list values without spaces, such as phr", name)
+		}
 	}
 	return c, nil
 }

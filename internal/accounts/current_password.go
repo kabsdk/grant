@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	p "grant/internal/accountprotocol"
@@ -65,12 +64,17 @@ func (s *Service) checkCurrentPassword(ctx context.Context, token p.Secret, pass
 	if locked {
 		return before, denied("authentication_failed")
 	}
-	verifyCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	verifyCtx, cancel := context.WithTimeout(ctx, accountstate.DirectoryCheckBudget)
 	verifyErr := s.verifier.VerifyPassword(verifyCtx, username, string(password))
 	if verifyErr == nil {
 		verifyErr = verifyCtx.Err()
 	}
+	unreachable := errors.Is(verifyErr, accountstate.ErrDirectoryUnavailable) || verifyCtx.Err() != nil
 	cancel()
+	if unreachable {
+		log.Printf("selfservice: password check unavailable: %v", verifyErr)
+		return before, denied("temporarily_unavailable")
+	}
 	if verifyErr != nil {
 		lease.Close()
 		if err = s.failedLogin(ctx, throttleKey(username), "password_check", ip); err != nil {

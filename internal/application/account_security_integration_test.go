@@ -254,7 +254,7 @@ func TestPersonPasswordClaimInvalidatesBeforeOneWriteAndPreservesAPITokens(t *te
 				if err := f.app.ConfigureSignIn(ctx, application.SignInLDAP, fakeLDAPPasswordVerifier{"writer_person": "old password"}, nil); err != nil {
 					t.Fatal(err)
 				}
-				web, err := f.app.LoginLDAP(ctx, "writer_person", "old password")
+				web, err := f.app.SignIn(ctx, application.PasswordAttempt{Username: "writer_person", Password: "old password"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -483,7 +483,7 @@ func TestLDAPSignInWaitsForAPasswordWriteInFlight(t *testing.T) {
 	writer := personWriterFunc(func(context.Context, string, string) (accountstate.WriteOutcome, error) {
 		loginCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer cancel()
-		if _, err := f.app.LoginLDAP(loginCtx, "signin_person", "old password"); err == nil {
+		if _, err := f.app.SignIn(loginCtx, application.PasswordAttempt{Username: "signin_person", Password: "old password"}); err == nil {
 			t.Fatal("login created authority during write")
 		}
 		if len(verifier.calls) != 0 {
@@ -495,7 +495,7 @@ func TestLDAPSignInWaitsForAPasswordWriteInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Once the write is over, unconfirmed or not, sign-in works again.
-	if _, err := f.app.LoginLDAP(ctx, "signin_person", "old password"); application.IsKind(err, application.KindUnauthorized) && len(verifier.calls) == 0 {
+	if _, err := f.app.SignIn(ctx, application.PasswordAttempt{Username: "signin_person", Password: "old password"}); application.IsKind(err, application.KindUnauthorized) && len(verifier.calls) == 0 {
 		t.Fatalf("unconfirmed write still blocks sign-in: %v", err)
 	}
 }
@@ -569,11 +569,11 @@ func TestOIDCAccountChangeFencesCodeExchange(t *testing.T) {
 	}
 }
 
-func (p *oidcProviderFunc) AuthorizationURL(state, _, _ string) (string, error) {
+func (p *oidcProviderFunc) AuthorizationURL(state, _, _ string, _ bool) (string, error) {
 	p.state = state
 	return "https://id.example.test/authorize", nil
 }
-func (p *oidcProviderFunc) ExchangeAndVerify(context.Context, string, string, string, time.Time) (application.OIDCIdentity, error) {
+func (p *oidcProviderFunc) ExchangeAndVerify(context.Context, string, string, string, time.Time, bool) (application.OIDCIdentity, error) {
 	return p.exchange()
 }
 

@@ -22,6 +22,10 @@ const (
 	TransactionBudget    = 3 * time.Second
 	OperationBudget      = 15 * time.Second
 	DirectoryWriteBudget = 5 * time.Second
+	// DirectoryCheckBudget bounds the directory's part of a password check
+	// on both sites, or ldap.operation_timeout if that is shorter: the
+	// person's lease holds a database connection meanwhile.
+	DirectoryCheckBudget = 5 * time.Second
 )
 
 // ErrOperationInProgress means another password write for the person is still
@@ -103,8 +107,9 @@ func AcquirePolicy(ctx context.Context, pool *pgxpool.Pool) (*Lease, error) {
 	return acquire(ctx, pool, "", false)
 }
 
-// AcquireSignIn serializes My account's sign-in attempts for a typed name
-// that is no eligible person's, such as a username that doesn't exist. It
+// AcquireSignIn serializes sign-in attempts, in My account or management,
+// for a typed name that is no eligible person's, such as a username that
+// doesn't exist, or for administrator at one address. It
 // takes the same two locks AcquirePassword does (the shared policy lock and
 // one exclusive lock), on the same kind of pinned connection, so an unknown
 // name costs Grant the same work as a real one and its timing tells nobody

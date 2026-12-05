@@ -17,6 +17,7 @@ type recoveryBrowserFixture struct {
 	*loginBackend
 	requests, proofs, completions int
 	limited                       bool
+	err                           error
 	state                         string
 	request                       p.PasswordCompletion
 	link                          p.LinkStatus
@@ -43,6 +44,9 @@ func (f *recoveryBrowserFixture) PasswordPolicy(context.Context, p.Secret) (*p.P
 func (f *recoveryBrowserFixture) CompleteRecovery(_ context.Context, _ p.Secret, r p.PasswordCompletion) (*p.PasswordOperation, error) {
 	f.completions++
 	f.request = r
+	if f.err != nil {
+		return nil, f.err
+	}
 	return &p.PasswordOperation{State: f.state, Source: "recovery", OperationID: "00000000-0000-4000-8000-000000000001"}, nil
 }
 func TestRecoveryBrowserScannerFormsAndOutcomes(t *testing.T) {
@@ -88,8 +92,8 @@ func TestRecoveryBrowserScannerFormsAndOutcomes(t *testing.T) {
 	onlyBack := func(body string) bool {
 		return strings.Count(body, "<a ") == 1 && strings.Contains(body, `<a class="button full" href="/login">Back to sign in</a>`)
 	}
-	if !onlyBack(w.Body.String()) {
-		t.Fatal("the accepted request offered more than going back to sign in")
+	if !onlyBack(w.Body.String()) || !strings.Contains(w.Body.String(), `<p class="hint">Nothing within a few minutes? Ask your administrator for a reset link.</p>`) {
+		t.Fatal("the accepted request offered more than going back to sign in, or no way on if nothing arrives")
 	}
 	f.limited = true
 	w = post("/forgot-password", url.Values{"csrf_token": {strings.Repeat("A", 43)}, "username": {"unknown_person"}}, p.PreauthenticationFamily)
@@ -163,13 +167,30 @@ func TestRecoveryLinkStatusAndSingleSignIn(t *testing.T) {
 		{Purpose: "recovery", State: "expired"}:   "This reset link has expired.",
 		{Purpose: "enrollment", State: "used"}:    "This link has already been used.",
 		{Purpose: "enrollment", State: "expired"}: "This link has expired.",
-		{Purpose: "", State: "invalid"}:           "This link is no longer valid.",
+		{Purpose: "", State: "invalid"}:           "This link no longer works.",
 	} {
 		f.link = status
 		w = post("/reset-password/status", check, p.PreauthenticationFamily)
 		if w.Code != 200 || !strings.HasPrefix(w.Body.String(), want) || want == "" && w.Body.Len() != 0 {
 			t.Fatalf("%v explained as %q", status, w.Body.String())
 		}
+		// Only a used welcome link offers Sign in and Forgot password.
+		if used := w.Header().Get("Link-State") == "used"; used != (status == p.LinkStatus{Purpose: "enrollment", State: "used"}) {
+			t.Fatalf("%v: Link-State %q", status, w.Header().Get("Link-State"))
+		}
+	}
+	// The welcome page checks its link too, and has the way on from a used one.
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, request("/enroll"))
+	if body := w.Body.String(); !strings.Contains(body, `id="link-status"`) || !strings.Contains(w.Header().Get("Content-Security-Policy"), "connect-src 'self'") ||
+		!strings.Contains(body, `<div class="row" id="link-used" hidden><a class="button" href="/login">Sign in</a><a class="button secondary" href="/forgot-password">Forgot password</a></div>`) ||
+		!strings.Contains(body, "<title>Set your password · My account</title>") {
+		t.Fatal("welcome page cannot explain a used link")
+	}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, request("/enroll/confirmation.js"))
+	if !strings.Contains(w.Body.String(), `fetch("/reset-password/status"`) {
+		t.Fatal("welcome page does not check its link")
 	}
 	f.link = p.LinkStatus{Purpose: "recovery", State: "used"}
 	if w = post("/reset-password/status", check, ""); w.Body.Len() != 0 {
@@ -181,5 +202,34 @@ func TestRecoveryLinkStatusAndSingleSignIn(t *testing.T) {
 	w = post("/reset-password/complete", url.Values{"csrf_token": {strings.Repeat("A", 43)}, "new_password": {"reset Password 9!"}, "confirmation": {"reset Password 9!"}, "expected_policy_revision": {"2"}}, p.ResetFamily)
 	if w.Code != 200 || strings.Count(w.Body.String(), `href="/login"`) != 1 || !strings.Contains(w.Body.String(), `<a class="button full" href="/login">Sign in</a>`) || strings.Contains(w.Body.String(), "Ask for a new link") {
 		t.Fatal("finished reset offered more than signing in")
+	}
+}
+
+// A password the directory refused is explained on the same form, which the
+// link's new session keeps open for another.
+func TestRefusedResetPasswordKeepsTheForm(t *testing.T) {
+	c := config(t)
+	id := p.ID("00000000-0000-4000-8000-000000000001")
+	resumed := &p.ResetCredential{Family: "reset", Token: p.Secret(strings.Repeat("B", 42) + "A"), CSRFToken: p.Secret(strings.Repeat("C", 43)), ExpiresAt: "2099-01-01T00:00:00Z"}
+	f := &recoveryBrowserFixture{loginBackend: &loginBackend{}, err: &accounts.Error{Code: "password_policy_rejected", OperationID: &id, Resumed: resumed}}
+	r := request("/reset-password/complete")
+	r.Method = "POST"
+	r.Header.Set("Origin", c.Origin)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Body = io.NopCloser(strings.NewReader(url.Values{"csrf_token": {strings.Repeat("A", 43)}, "new_password": {"used before Password 9!"}, "confirmation": {"used before Password 9!"}, "expected_policy_revision": {"2"}}.Encode()))
+	r.AddCookie(&http.Cookie{Name: cookieNames[p.ResetFamily], Value: strings.Repeat("A", 43)})
+	w := httptest.NewRecorder()
+	New(c, f).ServeHTTP(w, r)
+	body := w.Body.String()
+	if w.Code != 422 || !strings.Contains(body, "Not changed: it may be one you used before. Choose another.") || !strings.Contains(body, `action="/reset-password/complete"`) ||
+		!strings.Contains(body, `value="`+strings.Repeat("C", 43)+`"`) || strings.Contains(body, "used before Password 9!") {
+		t.Fatal("refused password:", w.Code)
+	}
+	var kept bool
+	for _, cookie := range w.Result().Cookies() {
+		kept = kept || cookie.Name == cookieNames[p.ResetFamily] && cookie.Value == strings.Repeat("B", 42)+"A"
+	}
+	if !kept {
+		t.Fatal("the link's new session wasn't kept")
 	}
 }

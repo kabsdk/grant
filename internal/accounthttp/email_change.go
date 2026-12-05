@@ -102,7 +102,7 @@ func (h *Handler) emailResult(w http.ResponseWriter, r *http.Request, backend Co
 	if activation {
 		h.clearCookie(w, p.AccountFamily)
 		h.clearCookie(w, p.PreauthenticationFamily)
-		accountResult(w, 200, "Email saved", resultPage{Message: "Your new email address is saved and verified. You are signed out of Grant in all browsers. Sign in again to view your account.", NextURL: "/login", NextLabel: "Sign in"})
+		accountResult(w, 200, "Email saved", resultPage{Message: "Your new email address is saved and confirmed. You are signed out in every browser. Sign in again to view your account.", NextURL: "/login", NextLabel: "Sign in"})
 		return
 	}
 	h.accountPage(w, r, backend, token, 200, "We are sending two confirmation emails: one to your new address and one to your current address. Open both links, then return here to save the change. Your current email is unchanged until then.", nil, false)

@@ -4,7 +4,7 @@
 
 The user requires any action that sends actual email to be performed by them.
 Never cause mail to a real mailbox: don't create people with
-`send_password_link`, press **Reset password** or **Send verification email**,
+`send_password_link`, press **Reset password** or **Send confirmation email**,
 use My account's email flows on real accounts, or send through a real SMTP relay
 or email provider in any other way.
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"grant/internal/accountstate"
 	"grant/internal/groups"
 	"grant/internal/identity"
 	grantpostgres "grant/internal/postgres"
@@ -15,6 +16,9 @@ type DirectRelation struct {
 	ID        string
 	OtherID   string
 	OtherName string
+	// EndsOn is the last day of a membership or role assignment, nil for
+	// none; grants between groups and roles have none.
+	EndsOn *time.Time
 }
 
 type GrantRelation struct {
@@ -63,6 +67,9 @@ type UserDetail struct {
 	// PasswordResetBlockedBy explains, one line per group, why self-service
 	// password reset is off for an active person; empty when it is allowed.
 	PasswordResetBlockedBy []string
+	// Withheld: the person's email address and Linux account were left out,
+	// because the reader doesn't manage people.
+	Withheld bool
 }
 
 type GroupDetail struct {
@@ -85,9 +92,6 @@ func (s *Service) ListUsers(ctx context.Context) ([]identity.User, error) {
 }
 func (s *Service) ListGroups(ctx context.Context) ([]groups.Group, error) {
 	return collect(ctx, s.pool, `SELECT `+groupColumns+` FROM groups grp ORDER BY grp.name`, groupTargets)
-}
-func (s *Service) ListRoles(ctx context.Context) ([]roles.Role, error) {
-	return collect(ctx, s.pool, `SELECT `+roleColumns+` FROM roles role ORDER BY role.name`, roleTargets)
 }
 
 // collect scans every row of a query into values through targets.
@@ -127,7 +131,15 @@ func collectPage[T any](ctx context.Context, db queryer, query string, targets f
 }
 
 func (s *Service) ListUsersPage(ctx context.Context, page Page) (PageResult[identity.User], error) {
-	return collectPage(ctx, s.pool, `SELECT `+userColumns+` FROM users WHERE username>$1 ORDER BY username LIMIT $2`, userTargets, page)
+	result, err := collectPage(ctx, s.pool, `SELECT `+userColumns+` FROM users WHERE username>$1 ORDER BY username LIMIT $2`, userTargets, page)
+	if err != nil {
+		return result, err
+	}
+	may, err := s.mayReadPeople(ctx)
+	for i := range result.Values {
+		withhold(ctx, &result.Values[i], may)
+	}
+	return result, err
 }
 
 func (s *Service) ListGroupsPage(ctx context.Context, page Page) (PageResult[groups.Group], error) {
@@ -138,10 +150,25 @@ func (s *Service) ListRolesPage(ctx context.Context, page Page) (PageResult[role
 	return collectPage(ctx, s.pool, `SELECT `+roleColumns+` FROM roles role WHERE role.name>$1 ORDER BY role.name LIMIT $2`, roleTargets, page)
 }
 
+// GetUser leaves out a person's email address and Linux account for those
+// who may not read them (mayReadPeople).
 func (s *Service) GetUser(ctx context.Context, id string) (identity.User, error) {
+	v, _, err := s.getUser(ctx, id)
+	return v, err
+}
+
+// getUser also reports whether it left anything out.
+func (s *Service) getUser(ctx context.Context, id string) (identity.User, bool, error) {
 	var v identity.User
 	err := s.pool.QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE id=$1`, id).Scan(userTargets(&v)...)
-	return v, databaseError(scanNotFound(err, "user"), "user")
+	if err != nil {
+		return v, false, databaseError(scanNotFound(err, "user"), "user")
+	}
+	may, err := s.mayReadPeople(ctx)
+	if err != nil {
+		return v, false, err
+	}
+	return v, withhold(ctx, &v, may), nil
 }
 func (s *Service) GetGroup(ctx context.Context, id string) (groups.Group, error) {
 	var v groups.Group
@@ -159,7 +186,12 @@ func (s *Service) ResolveUserAccess(ctx context.Context, userID string) ([]Acces
 }
 
 func (s *Service) queryUserAccess(ctx context.Context, userID, kind, after string, limit int) ([]AccessPath, []AccessPath, error) {
-	rows, err := s.pool.Query(ctx, grantpostgres.ResolveUserAccessQuery(), userID, kind, after, limit)
+	return userAccess(ctx, s.pool, userID, kind, after, limit)
+}
+
+// userAccess is queryUserAccess in db, a pool or a transaction.
+func userAccess(ctx context.Context, db queryer, userID, kind, after string, limit int) ([]AccessPath, []AccessPath, error) {
+	rows, err := db.Query(ctx, grantpostgres.ResolveUserAccessQuery(), userID, kind, after, limit)
 	if err != nil {
 		return nil, nil, databaseError(err, "user")
 	}
@@ -202,14 +234,13 @@ func (s *Service) ResolveUserAccessPage(ctx context.Context, userID, kind string
 }
 
 func (s *Service) GetUserDetail(ctx context.Context, id string) (UserDetail, error) {
-	user, err := s.GetUser(ctx, id)
+	user, withheld, err := s.getUser(ctx, id)
 	if err != nil {
 		return UserDetail{}, err
 	}
-	d := UserDetail{User: user}
+	d := UserDetail{User: user, Withheld: withheld}
 	if err = s.pool.QueryRow(ctx, `SELECT u.is_break_glass,COALESCE(security.verified_email_version=security.email_version,false),`+verificationSentAt+`,
-		EXISTS(SELECT 1 FROM person_password_operations operation WHERE operation.user_id=u.id
-			AND (operation.state='succeeded' OR (operation.state='resolved' AND operation.resolution_evidence='directory_completed')))
+		EXISTS(SELECT 1 `+accountstate.PasswordsSinceRetirement+`)
 		FROM users u LEFT JOIN account_security_state security ON security.user_id=u.id WHERE u.id=$1`, id).Scan(&d.BreakGlass, &d.EmailVerified, &d.VerificationSentAt, &d.HasPassword); err != nil {
 		return d, err
 	}
@@ -229,11 +260,14 @@ func (s *Service) GetUserDetail(ctx context.Context, id string) (UserDetail, err
 	if user.Kind == UserKindPerson && !d.BreakGlass {
 		d.PasswordResetBlockedBy, err = s.PasswordResetBlockedBy(ctx, id)
 	}
+	if withheld {
+		d.EmailVerified, d.VerificationSentAt = false, nil
+	}
 	return d, err
 }
 
 func (s *Service) userRelations(ctx context.Context, table, fk, targetTable, userID string) ([]DirectRelation, error) {
-	q := `SELECT rel.id::text,t.id::text,t.name FROM ` + table + ` rel JOIN ` + targetTable + ` t ON t.id=rel.` + fk + ` WHERE rel.user_id=$1 AND rel.ended_at IS NULL ORDER BY lower(t.name)`
+	q := `SELECT rel.id::text,t.id::text,t.name,rel.ends_on FROM ` + table + ` rel JOIN ` + targetTable + ` t ON t.id=rel.` + fk + ` WHERE rel.user_id=$1 AND rel.ended_at IS NULL ORDER BY lower(t.name)`
 	rows, err := s.pool.Query(ctx, q, userID)
 	if err != nil {
 		return nil, err
@@ -242,7 +276,7 @@ func (s *Service) userRelations(ctx context.Context, table, fk, targetTable, use
 	var out []DirectRelation
 	for rows.Next() {
 		var v DirectRelation
-		if err := rows.Scan(&v.ID, &v.OtherID, &v.OtherName); err != nil {
+		if err := rows.Scan(&v.ID, &v.OtherID, &v.OtherName, &v.EndsOn); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -274,7 +308,7 @@ func (s *Service) GetGroupDetail(ctx context.Context, id string) (GroupDetail, e
 }
 
 func (s *Service) resourceUsers(ctx context.Context, table, fk, id string) ([]DirectRelation, error) {
-	rows, err := s.pool.Query(ctx, `SELECT rel.id::text,u.id::text,u.username FROM `+table+` rel JOIN users u ON u.id=rel.user_id WHERE rel.`+fk+`=$1 AND rel.ended_at IS NULL ORDER BY lower(u.username)`, id)
+	rows, err := s.pool.Query(ctx, `SELECT rel.id::text,u.id::text,u.username,rel.ends_on FROM `+table+` rel JOIN users u ON u.id=rel.user_id WHERE rel.`+fk+`=$1 AND rel.ended_at IS NULL ORDER BY lower(u.username)`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -282,7 +316,7 @@ func (s *Service) resourceUsers(ctx context.Context, table, fk, id string) ([]Di
 	var out []DirectRelation
 	for rows.Next() {
 		var v DirectRelation
-		if err := rows.Scan(&v.ID, &v.OtherID, &v.OtherName); err != nil {
+		if err := rows.Scan(&v.ID, &v.OtherID, &v.OtherName, &v.EndsOn); err != nil {
 			return nil, err
 		}
 		out = append(out, v)

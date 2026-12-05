@@ -73,6 +73,7 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: ${{ env.IMAGE }}:${{ github.ref_name }}
+          build-args: VERSION=${{ github.ref_name }}
           labels: |
             org.opencontainers.image.title=Grant
             org.opencontainers.image.description=Access management in front of the LDAP directory your applications already use
@@ -127,4 +128,7 @@ jobs:
         run: |
           awk -v heading="## $TAG" '$0 == heading { found = 1; next } found && /^## / { exit } found' CHANGELOG.md \
             > "$RUNNER_TEMP/notes.md"
-          gh release create "$TAG" --verify-tag --title "Grant $TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          cd scripts/ldap
+          sha256sum prepare-389ds.sh rfc2307bis.ldif > SHA256SUMS
+          gh release create "$TAG" --verify-tag --title "Grant $TAG" --notes-file "$RUNNER_TEMP/notes.md" \
+            prepare-389ds.sh rfc2307bis.ldif SHA256SUMS

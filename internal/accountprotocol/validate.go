@@ -1,11 +1,12 @@
 package accountprotocol
 
 import (
-	"net/mail"
 	"net/netip"
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"grant/internal/profile"
 )
 
 var usernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
@@ -38,15 +39,38 @@ func Valid(request any) bool {
 	case LimitedProof:
 		return ValidSecret(string(r.Token)) && validBrowser(r.BrowserContext)
 	case ServiceRoleRequest:
-		return ValidID(string(r.ServiceID)) && ValidID(string(r.RoleID)) && validBrowser(r.BrowserContext)
+		return ValidID(string(r.ServiceID)) && ValidID(string(r.RoleID)) && durationCodes[r.Duration] &&
+			utf8.ValidString(r.Reason) && utf8.RuneCountInString(r.Reason) <= MaxReason && validBrowser(r.BrowserContext)
 	case PasswordChange:
 		return r.CurrentPassword.valid() && r.NewPassword.valid() && r.Confirmation.valid() &&
 			r.ExpectedPolicyRevision.valid() && validBrowser(r.BrowserContext)
 	case PasswordCompletion:
 		return r.NewPassword.valid() && r.Confirmation.valid() && r.ExpectedPolicyRevision.valid() && validBrowser(r.BrowserContext)
+	case RequestQuery:
+		return requestViews[r.View] && utf8.ValidString(r.Query) && utf8.RuneCountInString(r.Query) <= MaxQuery &&
+			r.Offset >= 0 && r.Offset <= MaxOffset
+	case RequestDecision:
+		reason := utf8.ValidString(r.Reason) && utf8.RuneCountInString(r.Reason) <= MaxReason
+		switch r.Decision {
+		case "approve":
+			return (r.Duration == "" || durationCodes[r.Duration]) && r.Reason == "" && (r.Password == "" || r.Password.valid()) && validBrowser(r.BrowserContext)
+		case "reject":
+			return r.Duration == "" && r.Password == "" && reason && strings.TrimSpace(r.Reason) != "" && validBrowser(r.BrowserContext)
+		}
 	}
 	return false
 }
+
+// MaxQuery is the longest search of a requests list, in characters, and
+// MaxOffset how far a list may be paged.
+const MaxQuery, MaxOffset = 100, 100000
+
+var requestViews = map[string]bool{"pending": true, "decided": true, "waiting": true, "byme": true}
+
+// MaxReason is the longest reason a request may give, in characters.
+const MaxReason = 500
+
+var durationCodes = map[string]bool{"1w": true, "1m": true, "3m": true, "6m": true, "1y": true, "none": true}
 
 func validBrowser(b BrowserContext) bool {
 	return validOrigin(b.Origin) && ValidSecret(string(b.CSRFToken)) && validClientIP(b.ClientIP)
@@ -78,12 +102,4 @@ func (p Password) valid() bool {
 
 func (r Revision) valid() bool { return r >= 1 && r <= maxRevision }
 
-func (e Email) valid() bool {
-	s := string(e)
-	n := utf8.RuneCountInString(s)
-	if n < 3 || n > 254 || strings.ContainsAny(s, "\x00\r\n<>\" ") {
-		return false
-	}
-	a, err := mail.ParseAddress(s)
-	return err == nil && a.Address == s
-}
+func (e Email) valid() bool { return profile.Email(string(e)) }

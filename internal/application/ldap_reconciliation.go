@@ -82,9 +82,33 @@ type LDAPReconcilerStatus struct {
 	LDAPSyncStart
 	// FoundUsers, FoundGroups and FoundEntries are what a never-synced Grant
 	// last found below its LDAP bases. FoundEntries holds at most
-	// ldapFoundEntriesShown DNs.
-	FoundUsers, FoundGroups int
-	FoundEntries            []string
+	// LDAPFoundEntriesShown DNs. FoundPeople counts the user entries that are
+	// people in Grant, and FoundPeopleEntries lists those shown.
+	// FoundDirectory says which directory.
+	FoundUsers, FoundGroups, FoundPeople int
+	FoundEntries, FoundPeopleEntries     []string
+	FoundDirectory                       string
+	// Behind is set while sync waits because the directory has changes this
+	// database doesn't, as after restoring an older backup. Then the found
+	// entries are those syncing from this database deletes, and
+	// FoundChanges counts its other changes.
+	Behind       bool
+	FoundChanges int
+	// Confirmed is set once a root owner agreed to what was found.
+	Confirmed bool
+}
+
+// LDAPSyncFound is what a never-synced Grant found below its bases: how many
+// user and group entries, how many of the users are people in Grant, the
+// entries to show, people first, and which of those are people. Directory
+// says which directory. For a sync that waits because this database is
+// older than the directory, the entries are those syncing deletes, and
+// Changes counts its other changes.
+type LDAPSyncFound struct {
+	Users, Groups, People  int
+	Entries, PeopleEntries []string
+	Directory              string
+	Changes                int
 }
 
 // LDAPSyncStart says whether Grant has taken over its LDAP subtrees. Until it
@@ -92,11 +116,21 @@ type LDAPReconcilerStatus struct {
 type LDAPSyncStart struct {
 	Started bool
 	// ConfirmedEntries is how many found entries a root owner agreed to
-	// delete, and zero while nobody has.
-	ConfirmedEntries int
+	// delete, and zero while nobody has. ConfirmedDirectory is the directory
+	// they agreed for, as the sync describes it.
+	ConfirmedEntries   int
+	ConfirmedDirectory string
+	// StartedDirectory is the directory sync started in, as the sync
+	// describes it, kept while sync is stopped for reading another; empty
+	// for a sync that started before Grant recorded it.
+	StartedDirectory string
+	// Count is how many runs have changed the directory. Behind is the
+	// directory's count when sync stopped because it was ahead, and zero
+	// otherwise.
+	Count, Behind int64
 }
 
-const ldapFoundEntriesShown = 50
+const LDAPFoundEntriesShown = 50
 
 // LDAPDesiredState returns the complete external projection in one database
 // snapshot. LDAP receives flat effective group membership, including
@@ -113,6 +147,23 @@ func (s *Service) LDAPDesiredState(ctx context.Context) (LDAPDesiredState, error
 		return err
 	})
 	return state, err
+}
+
+// SyncLDAPNow starts a run without waiting for the interval, for root
+// owners. A run already going finishes first.
+func (s *Service) SyncLDAPNow(ctx context.Context) error {
+	if err := authorize(ctx, s.pool, ActionAdministerSystem, RootScope()); err != nil {
+		return err
+	}
+	s.wakeLDAPSync()
+	return nil
+}
+
+func (s *Service) wakeLDAPSync() {
+	select {
+	case s.ldapSyncWake <- struct{}{}:
+	default:
+	}
 }
 
 func (s *Service) readSnapshot(ctx context.Context, fn func(pgx.Tx) error) error {
@@ -284,7 +335,7 @@ func (l *LDAPReconciliationLease) Close() {
 }
 
 func (s *Service) BeginLDAPReconciliation(ctx context.Context, trigger string) (LDAPReconciliationRun, error) {
-	if trigger != "startup" && trigger != "periodic" {
+	if trigger != "startup" && trigger != "periodic" && trigger != "requested" {
 		return LDAPReconciliationRun{}, fmt.Errorf("invalid LDAP reconciliation trigger %q", trigger)
 	}
 	var run LDAPReconciliationRun
@@ -350,11 +401,13 @@ func (s *Service) LDAPReconcilerStatus(ctx context.Context) (LDAPReconcilerStatu
 	var intervalSeconds int
 	err := s.pool.QueryRow(ctx, `SELECT interval_seconds,endpoint,groups_base_dn,status,
 		COALESCE(current_run_id::text,''),COALESCE(last_run_id::text,''),last_success_at,next_run_at,updated_at,
-		sync_started_at IS NOT NULL,COALESCE(confirmed_entries,0),found_users,found_groups,found_entries
+		sync_started_at IS NOT NULL,COALESCE(confirmed_entries,0),found_users,found_groups,found_entries,found_directory,
+		found_people,found_people_entries,behind_count IS NOT NULL,found_changes,confirmed_entries IS NOT NULL
 		FROM ldap_reconciler_state WHERE singleton`).Scan(&intervalSeconds,
 		&out.Endpoint, &out.GroupsBaseDN, &out.Status, &out.CurrentRunID, &out.LastRunID,
 		&out.LastSuccessAt, &out.NextRunAt, &out.UpdatedAt,
-		&out.Started, &out.ConfirmedEntries, &out.FoundUsers, &out.FoundGroups, &out.FoundEntries)
+		&out.Started, &out.ConfirmedEntries, &out.FoundUsers, &out.FoundGroups, &out.FoundEntries, &out.FoundDirectory,
+		&out.FoundPeople, &out.FoundPeopleEntries, &out.Behind, &out.FoundChanges, &out.Confirmed)
 	if err != nil {
 		return out, err
 	}
@@ -387,56 +440,138 @@ func (s *Service) LDAPReconcilerStatus(ctx context.Context) (LDAPReconcilerStatu
 // LDAPSyncStart reads whether sync has started and what a root owner agreed to.
 func (s *Service) LDAPSyncStart(ctx context.Context) (LDAPSyncStart, error) {
 	var out LDAPSyncStart
-	err := s.pool.QueryRow(ctx, `SELECT sync_started_at IS NOT NULL,COALESCE(confirmed_entries,0)
-		FROM ldap_reconciler_state WHERE singleton`).Scan(&out.Started, &out.ConfirmedEntries)
+	err := s.pool.QueryRow(ctx, `SELECT sync_started_at IS NOT NULL,COALESCE(confirmed_entries,0),COALESCE(confirmed_directory,''),
+		started_directory,sync_count,COALESCE(behind_count,0) FROM ldap_reconciler_state WHERE singleton`).Scan(&out.Started,
+		&out.ConfirmedEntries, &out.ConfirmedDirectory, &out.StartedDirectory, &out.Count, &out.Behind)
 	return out, err
 }
 
-// StartLDAPSync records that Grant has taken over its LDAP subtrees: they
-// were empty, or a root owner agreed to delete what was there and it is gone.
-// From then on sync deletes whatever it doesn't know. Repeating it is harmless.
-func (s *Service) StartLDAPSync(ctx context.Context) error {
+// CountLDAPSync counts a run that changed the directory and returns the new
+// count, which the run then writes to the directory. The database counts
+// first, so the directory is never ahead of it by mistake.
+func (s *Service) CountLDAPSync(ctx context.Context) (int64, error) {
+	var count int64
+	err := s.pool.QueryRow(ctx, `UPDATE ldap_reconciler_state SET sync_count=sync_count+1 WHERE singleton
+		RETURNING sync_count`).Scan(&count)
+	return count, err
+}
+
+// StopLDAPSyncBehind stops sync in directory, whose count is ahead of this
+// database's: the directory has changes the database doesn't, as after
+// restoring an older backup, and syncing from it would undo them. Sync waits
+// until a root owner agrees, then goes on from this database. Another
+// instance that stopped it first makes this a no-op.
+func (s *Service) StopLDAPSyncBehind(ctx context.Context, directory string, count int64) error {
 	return s.transact(ctx, func(tx pgx.Tx) error {
-		result, err := tx.Exec(ctx, `UPDATE ldap_reconciler_state SET sync_started_at=transaction_timestamp(),
-			confirmed_entries=NULL,found_users=0,found_groups=0,found_entries='{}',updated_at=transaction_timestamp()
-			WHERE singleton AND sync_started_at IS NULL`)
+		result, err := tx.Exec(ctx, `UPDATE ldap_reconciler_state SET sync_started_at=NULL,behind_count=$2,
+			confirmed_entries=NULL,confirmed_directory=NULL,found_users=0,found_groups=0,found_entries='{}',found_directory='',found_people=0,found_people_entries='{}',
+			found_changes=0,updated_at=transaction_timestamp()
+			WHERE singleton AND sync_started_at IS NOT NULL AND started_directory IN ($1,'') AND sync_count<$2`, directory, count)
 		if err != nil || result.RowsAffected() == 0 {
 			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ldap_reconciler_state SET started_directory=$1 WHERE singleton`, directory); err != nil {
+			return err
+		}
+		return s.recordGeneric(ctx, tx, "ldap_sync.behind", map[string]string{})
+	})
+}
+
+// LDAPSyncedHere reports whether sync writes to the directory named identity:
+// it started there, or before Grant recorded where, which the next run
+// records.
+func (s *Service) LDAPSyncedHere(ctx context.Context, identity string) (bool, error) {
+	start, err := s.LDAPSyncStart(ctx)
+	return start.Started && (start.StartedDirectory == identity || start.StartedDirectory == ""), err
+}
+
+// StartLDAPSync records that Grant has taken over its LDAP subtrees in
+// directory: they were empty, or a root owner agreed to delete what was there
+// and it is gone, or to sync from a database older than the directory. From
+// then on sync deletes whatever it doesn't know there. Repeating it is
+// harmless. Starting again in the directory sync was stopped for leaving is
+// resuming. count is the directory's count, which the database's catches up
+// with: a root owner agreed to what the directory holds.
+func (s *Service) StartLDAPSync(ctx context.Context, directory string, count int64) error {
+	return s.transact(ctx, func(tx pgx.Tx) error {
+		var started bool
+		var previous string
+		if err := tx.QueryRow(ctx, `SELECT sync_started_at IS NOT NULL,started_directory FROM ldap_reconciler_state
+			WHERE singleton FOR UPDATE`).Scan(&started, &previous); err != nil || started {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ldap_reconciler_state SET sync_started_at=transaction_timestamp(),started_directory=$1,
+			confirmed_entries=NULL,confirmed_directory=NULL,found_users=0,found_groups=0,found_entries='{}',found_directory='',found_people=0,found_people_entries='{}',
+			found_changes=0,behind_count=NULL,sync_count=GREATEST(sync_count,$2),updated_at=transaction_timestamp() WHERE singleton`, directory, count); err != nil {
+			return err
+		}
+		if previous == directory {
+			return s.recordGeneric(ctx, tx, "ldap_sync.resumed", map[string]string{})
 		}
 		return s.recordGeneric(ctx, tx, "ldap_sync.started", map[string]string{})
 	})
 }
 
+// RecordLDAPSyncDirectory records the directory a sync that started before
+// Grant recorded it is writing to.
+func (s *Service) RecordLDAPSyncDirectory(ctx context.Context, directory string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE ldap_reconciler_state SET started_directory=$1,updated_at=transaction_timestamp()
+		WHERE singleton AND sync_started_at IS NOT NULL AND started_directory=''`, directory)
+	return err
+}
+
+// StopLDAPSync puts sync back where it was before it started, because it now
+// reads another directory than it started in, or names Grant's entries by
+// other attributes. Nothing there is known to be Grant's any more, so it
+// deletes nothing until a root owner agrees again, or until it finds the
+// directory it started in again. was is that directory; another instance
+// that stopped it first makes this a no-op.
+func (s *Service) StopLDAPSync(ctx context.Context, was, now string) error {
+	return s.transact(ctx, func(tx pgx.Tx) error {
+		result, err := tx.Exec(ctx, `UPDATE ldap_reconciler_state SET sync_started_at=NULL,
+			confirmed_entries=NULL,confirmed_directory=NULL,found_users=0,found_groups=0,found_entries='{}',found_directory='',found_people=0,found_people_entries='{}',
+			found_changes=0,updated_at=transaction_timestamp()
+			WHERE singleton AND sync_started_at IS NOT NULL AND started_directory=$1`, was)
+		if err != nil || result.RowsAffected() == 0 {
+			return err
+		}
+		return s.recordGeneric(ctx, tx, "ldap_sync.stopped", map[string]string{"was": was, "now": now})
+	})
+}
+
 // RecordLDAPSyncWaiting records what a never-synced Grant found below its
-// bases. entries are their DNs, users first. An agreement to delete fewer
-// entries than are there now is withdrawn, so nobody agrees to one thing and
-// gets another.
-func (s *Service) RecordLDAPSyncWaiting(ctx context.Context, users, groups int, entries []string) error {
-	if len(entries) > ldapFoundEntriesShown {
-		entries = entries[:ldapFoundEntriesShown]
-	}
+// bases. An agreement to delete fewer entries than are there now, or given
+// for another directory, is withdrawn, so nobody agrees to one thing and gets
+// another.
+func (s *Service) RecordLDAPSyncWaiting(ctx context.Context, found LDAPSyncFound) error {
+	entries, people := found.Entries, found.PeopleEntries
+	entries = entries[:min(len(entries), LDAPFoundEntriesShown)]
+	people = people[:min(len(people), LDAPFoundEntriesShown)]
 	if entries == nil {
 		entries = []string{}
 	}
-	_, err := s.pool.Exec(ctx, `UPDATE ldap_reconciler_state SET found_users=$1,found_groups=$2,found_entries=$3,
-		confirmed_entries=CASE WHEN confirmed_entries>=$1::integer+$2::integer THEN confirmed_entries ELSE NULL END,
-		updated_at=transaction_timestamp() WHERE singleton AND sync_started_at IS NULL`, users, groups, entries)
+	if people == nil {
+		people = []string{}
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE ldap_reconciler_state SET found_users=$1,found_groups=$2,found_entries=$3,found_directory=$4,
+		found_people=$5,found_people_entries=$6,found_changes=$7,
+		confirmed_entries=CASE WHEN confirmed_entries>=$1::integer+$2::integer AND confirmed_directory=$4 THEN confirmed_entries END,
+		confirmed_directory=CASE WHEN confirmed_entries>=$1::integer+$2::integer AND confirmed_directory=$4 THEN confirmed_directory END,
+		updated_at=transaction_timestamp() WHERE singleton AND sync_started_at IS NULL`, found.Users, found.Groups, entries, found.Directory,
+		found.People, people, found.Changes)
 	return err
 }
 
 // ConfirmLDAPSyncStart is a root owner's agreement that a never-synced Grant
 // deletes the entries it found and starts syncing. expected is the number of
-// entries the root owner was shown; if sync has found a different number
-// since, they must look again.
-func (s *Service) ConfirmLDAPSyncStart(ctx context.Context, expected int) error {
-	err := s.confirmLDAPSyncStart(ctx, expected)
+// entries the root owner was shown, and directory the directory they were in;
+// if sync has found something else since, they must look again.
+func (s *Service) ConfirmLDAPSyncStart(ctx context.Context, expected int, directory string) error {
+	err := s.confirmLDAPSyncStart(ctx, expected, directory)
 	if err == nil {
 		// Run now rather than at the next interval. Other instances, and a
 		// sync that is mid-run, pick the agreement up at their next run.
-		select {
-		case s.ldapSyncWake <- struct{}{}:
-		default:
-		}
+		s.wakeLDAPSync()
 	}
 	return err
 }
@@ -445,32 +580,43 @@ func (s *Service) ConfirmLDAPSyncStart(ctx context.Context, expected int) error 
 // interval.
 func (s *Service) LDAPSyncWake() <-chan struct{} { return s.ldapSyncWake }
 
-func (s *Service) confirmLDAPSyncStart(ctx context.Context, expected int) error {
+func (s *Service) confirmLDAPSyncStart(ctx context.Context, expected int, directory string) error {
 	return s.transact(ctx, func(tx pgx.Tx) error {
 		if err := authorize(ctx, tx, ActionAdministerSystem, RootScope()); err != nil {
 			return err
 		}
-		var started bool
+		if err := requireConfirmed(ctx, tx); err != nil {
+			return err
+		}
+		var started, behind bool
 		var users, groups int
-		if err := tx.QueryRow(ctx, `SELECT sync_started_at IS NOT NULL,found_users,found_groups
-			FROM ldap_reconciler_state WHERE singleton FOR UPDATE`).Scan(&started, &users, &groups); err != nil {
+		var found string
+		if err := tx.QueryRow(ctx, `SELECT sync_started_at IS NOT NULL,behind_count IS NOT NULL,found_users,found_groups,found_directory
+			FROM ldap_reconciler_state WHERE singleton FOR UPDATE`).Scan(&started, &behind, &users, &groups, &found); err != nil {
 			return err
 		}
 		switch {
 		case started:
 			return &AppError{Kind: KindConflict, Message: "LDAP sync has already started"}
-		case users+groups == 0:
+		case behind && found == "":
+			return &AppError{Kind: KindConflict, Message: "sync hasn't yet worked out what it would change. Reload the page in a moment"}
+		case users+groups == 0 && !behind:
 			return &AppError{Kind: KindConflict, Message: "sync found nothing to delete; it starts by itself at the next run"}
 		case expected != users+groups:
 			return &AppError{Kind: KindConflict, Message: fmt.Sprintf(
 				"the directory changed: sync now finds %d entries, not %d. Check the list again", users+groups, expected)}
+		case directory != found:
+			return &AppError{Kind: KindConflict, Message: "sync now reads another directory than the page showed. Check the list again"}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE ldap_reconciler_state SET confirmed_entries=$1,
-			updated_at=transaction_timestamp() WHERE singleton`, users+groups); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE ldap_reconciler_state SET confirmed_entries=$1,confirmed_directory=$2,
+			updated_at=transaction_timestamp() WHERE singleton`, users+groups, found); err != nil {
 			return err
 		}
-		return s.recordGeneric(ctx, tx, "ldap_sync.takeover_confirmed", map[string]string{
-			"users": strconv.Itoa(users), "groups": strconv.Itoa(groups)})
+		details := map[string]string{"users": strconv.Itoa(users), "groups": strconv.Itoa(groups)}
+		if behind {
+			details["behind"] = "true"
+		}
+		return s.recordGeneric(ctx, tx, "ldap_sync.takeover_confirmed", details)
 	})
 }
 

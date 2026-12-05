@@ -157,7 +157,8 @@ func (s *Service) queueInvitation(ctx context.Context, tx pgx.Tx, uid string, af
 		return err
 	}
 	err := tx.QueryRow(ctx, `INSERT INTO account_workflows(user_id,purpose,email_version,credential_version,recovery_version,lifecycle_version,enrollment_password_mode,expires_at)
-            VALUES($1,'enrollment',$2,$3,$4,$5,$6,clock_timestamp()+interval '24 hours') RETURNING id::text,expires_at`, uid, after.EmailVersion, after.CredentialVersion, after.RecoveryVersion, after.LifecycleVersion, out.Mode).Scan(&out.ID, &out.ExpiresAt)
+            VALUES($1,'enrollment',$2,$3,$4,$5,$6,clock_timestamp()+make_interval(secs=>$7)) RETURNING id::text,expires_at`, uid, after.EmailVersion, after.CredentialVersion, after.RecoveryVersion, after.LifecycleVersion, out.Mode,
+		accountstate.LinkLifetime.Seconds()).Scan(&out.ID, &out.ExpiresAt)
 	if err != nil {
 		return err
 	}
@@ -315,8 +316,9 @@ func (s *Service) RedeemEnrollmentProof(ctx context.Context, pre p.Secret, reque
 		}
 		var sessionID string
 		err = tx.QueryRow(ctx, `INSERT INTO account_sessions(token_hash,family,user_id,workflow_id,email_version,credential_version,recovery_version,lifecycle_version,sign_in_revision,idle_expires_at,absolute_expires_at)
-            SELECT $1,'enrollment',$2,id,$4,$5,$6,$7,$8,LEAST(expires_at,clock_timestamp()+interval '10 minutes'),LEAST(expires_at,clock_timestamp()+interval '10 minutes')
-            FROM account_workflows WHERE id=$3 RETURNING id::text,absolute_expires_at`, digest(string(issued)), uid, workflowID, state.EmailVersion, state.CredentialVersion, state.RecoveryVersion, state.LifecycleVersion, state.SignInRevision).Scan(&sessionID, &expires)
+            SELECT $1,'enrollment',$2,id,$4,$5,$6,$7,$8,LEAST(expires_at,clock_timestamp()+make_interval(secs=>$9)),LEAST(expires_at,clock_timestamp()+make_interval(secs=>$9))
+            FROM account_workflows WHERE id=$3 RETURNING id::text,absolute_expires_at`, digest(string(issued)), uid, workflowID, state.EmailVersion, state.CredentialVersion, state.RecoveryVersion, state.LifecycleVersion, state.SignInRevision,
+			accountstate.StepLifetime.Seconds()).Scan(&sessionID, &expires)
 		if err != nil {
 			return err
 		}
@@ -366,138 +368,7 @@ func (s *Service) limitedEnrollment(ctx context.Context, tx pgx.Tx, token p.Secr
 	return a, workflowID, state, err
 }
 
+// CompleteEnrollment sets the first password from an enrollment link.
 func (s *Service) CompleteEnrollment(ctx context.Context, token p.Secret, request p.PasswordCompletion) (*p.PasswordOperation, error) {
-	if !p.Valid(request) {
-		return nil, denied("invalid_request")
-	}
-	if s.enrollmentDirectory == nil || s.password == nil {
-		return nil, denied("mode_disabled")
-	}
-	if _, err := s.Context(ctx, token, []p.Family{p.EnrollmentFamily}); err != nil {
-		return nil, err
-	}
-	if err := s.browser(token, p.EnrollmentFamily, request.BrowserContext); err != nil {
-		return nil, err
-	}
-	work, cancel := context.WithTimeout(ctx, accountstate.OperationBudget)
-	defer cancel()
-	deadline, _ := work.Deadline()
-	uid, err := accountstate.SessionUser(work, s.pool, digest(string(token)), "enrollment")
-	if err != nil {
-		return nil, denied("authentication_required")
-	}
-	lease, err := accountstate.AcquirePassword(work, s.pool, uid)
-	if err != nil {
-		return nil, denied("temporarily_unavailable")
-	}
-	defer lease.Close()
-	// Reaper state commits independently of a refused new operation.
-	if err = lease.Transact(work, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id=$1 FOR UPDATE`, uid); err != nil {
-			return err
-		}
-		if _, err := accountstate.Read(ctx, tx, uid, true); err != nil {
-			return err
-		}
-		n, err := accountstate.FinishStale(ctx, tx, uid)
-		if err != nil || n == 0 {
-			return err
-		}
-		return s.event(ctx, tx, "person_password.unconfirmed", uid, "", nil)
-	}); err != nil {
-		return nil, safeError(err)
-	}
-	var before accountstate.State
-	var policy personpassword.Policy
-	var username string
-	err = lease.Transact(work, func(ctx context.Context, tx pgx.Tx) error {
-		_, _, before, err = s.limitedEnrollment(ctx, tx, token)
-		if err != nil {
-			return err
-		}
-		policy, err = personpassword.Read(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if int64(request.ExpectedPolicyRevision) != policy.Revision {
-			return denied("state_changed")
-		}
-		if err := personpassword.Validate(string(request.NewPassword), string(request.Confirmation), policy); err != nil {
-			return passwordInputError(err)
-		}
-		if !policy.Ready() {
-			return denied("temporarily_unavailable")
-		}
-		return tx.QueryRow(ctx, `SELECT username FROM users WHERE id=$1`, uid).Scan(&username)
-	})
-	if err != nil {
-		return nil, safeError(err)
-	}
-	check, stop := context.WithTimeout(work, 5*time.Second)
-	err = s.enrollmentDirectory.CheckEnrollmentTarget(check, username, policy)
-	if err == nil {
-		err = check.Err()
-	}
-	stop()
-	if err != nil {
-		return nil, denied("temporarily_unavailable")
-	}
-	var op accountstate.PasswordOperation
-	var owner actor
-	var ready bool
-	err = lease.Transact(work, func(ctx context.Context, tx pgx.Tx) error {
-		var workflow string
-		var after accountstate.State
-		owner, workflow, after, err = s.limitedEnrollment(ctx, tx, token)
-		if err != nil {
-			return err
-		}
-		if !sameSecurity(before, after) {
-			return denied("state_changed")
-		}
-		current, err := personpassword.Read(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if current.Revision != policy.Revision || !current.Ready() {
-			return denied("state_changed")
-		}
-		if _, err = tx.Exec(ctx, `UPDATE account_workflows SET state='completed',ended_at=clock_timestamp() WHERE id=$1`, workflow); err != nil {
-			return err
-		}
-		op, err = accountstate.Claim(ctx, tx, uid, "enrollment", policy.Revision, deadline)
-		if errors.Is(err, accountstate.ErrOperationInProgress) {
-			return denied("operation_in_progress")
-		}
-		if err != nil {
-			return err
-		}
-		if err = s.event(ctx, tx, "person_password.claimed", uid, "", map[string]string{"operation_id": op.ID, "source": "enrollment", "enrollment_session_id": owner.sessionID}); err != nil {
-			return err
-		}
-		ready = true
-		return nil
-	})
-	if err != nil && !ready {
-		return nil, safeError(err)
-	}
-	outcome := accountstate.Uncertain
-	if err == nil {
-		outcome = accountstate.RunClaimed(ctx, lease, op, func(ctx context.Context) (accountstate.WriteOutcome, error) {
-			return s.password.WritePassword(ctx, username, "", string(request.NewPassword), policy)
-		}, func(ctx context.Context, tx pgx.Tx, outcome accountstate.WriteOutcome) error {
-			return s.event(ctx, tx, "person_password."+string(outcome), uid, "", map[string]string{"operation_id": op.ID, "source": "enrollment", "enrollment_session_id": owner.sessionID})
-		})
-	}
-	if outcome == accountstate.Rejected || outcome == accountstate.NotSent {
-		id := p.ID(op.ID)
-		category := "password_policy_rejected"
-		if outcome == accountstate.NotSent {
-			category = "temporarily_unavailable"
-		}
-		return nil, &Error{Code: category, OperationID: &id}
-	}
-	result := passwordResult(op, outcome)
-	result.Source = "enrollment"
-	return result, nil
+	return s.completeFromLink(ctx, token, request, enrollmentCompletion)
 }

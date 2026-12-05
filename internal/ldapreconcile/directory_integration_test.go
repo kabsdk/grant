@@ -252,3 +252,114 @@ func requiredTestEnvironment(t *testing.T, name string) string {
 	}
 	return value
 }
+
+// An agreement to take a directory over names its base entries by ID, so a
+// base deleted and made again is another directory.
+func TestDirectoryIdentityFollowsTheBaseEntries(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	config, directory := integrationSubtree(t, ctx, "grant-identity")
+	first, err := directoryIdentity(ctx, directory, config)
+	if err != nil || strings.Contains(first, "()") || strings.Contains(first, "missing") {
+		t.Fatalf("identity=%q err=%v", first, err)
+	}
+	if err := directory.DeleteEntry(ctx, config.GroupsBaseDN); err != nil {
+		t.Fatal(err)
+	}
+	if gone, err := directoryIdentity(ctx, directory, config); err != nil || !strings.Contains(gone, config.GroupsBaseDN+" (missing)") {
+		t.Fatalf("identity without the groups base=%q err=%v", gone, err)
+	}
+	if err := directory.AddEntry(ctx, config.GroupsBaseDN, []string{"organizationalUnit"}, map[string][]string{"ou": {"groups"}}); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := directoryIdentity(ctx, directory, config); err != nil || again == first {
+		t.Fatalf("a remade base kept the identity %q: %v", again, err)
+	}
+}
+
+// On OpenLDAP Grant locks a disabled person with ppolicy's permanent lock,
+// lifts that lock when the person is active again, and leaves a lock
+// ppolicy set itself alone.
+func TestPPolicyAccountLock(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	config, directory := integrationSubtree(t, ctx, "grant-ppolicy")
+	suffix := config.UsersBaseDN[strings.Index(config.UsersBaseDN, ",ou=grant-ppolicy,")+len(",ou=grant-ppolicy,"):]
+	policies, err := directory.conn.Search(ldap.NewSearchRequest(suffix, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 1, 10, false,
+		"(objectClass=pwdPolicy)", []string{"dn"}, nil))
+	if err != nil && !ldap.IsErrorWithCode(err, ldap.LDAPResultSizeLimitExceeded) || policies == nil || len(policies.Entries) == 0 {
+		if os.Getenv("GRANT_REQUIRE_INTEGRATION") == "1" {
+			t.Fatalf("the test directory has no password policy, which test/fixtures/openldap provides: %v", err)
+		}
+		t.Skipf("the test directory has no password policy (test/fixtures/openldap has one): %v", err)
+	}
+	config.AccountLockAttribute = "pwdAccountLockedTime"
+	directory.config = config
+
+	desired := DesiredState{Users: []DesiredUser{person("ldap_test_alice", 30001)}, Groups: []DesiredGroup{primaryGroup()}}
+	dn := "uid=ldap_test_alice," + config.UsersBaseDN
+	reconcile := func(step string) Result {
+		t.Helper()
+		result, err := Reconcile(ctx, config, desired, directory, false)
+		if err != nil || len(result.Errors) != 0 {
+			t.Fatalf("%s: result=%+v err=%v", step, result, err)
+		}
+		return result
+	}
+	lock := func() []string {
+		return listedUsers(t, ctx, directory)["ldap_test_alice"].Attributes["pwdaccountlockedtime"]
+	}
+	binds := func() bool {
+		asAlice := config
+		asAlice.BindDN, asAlice.BindPassword = dn, "integration password"
+		conn, err := Connect(ctx, asAlice)
+		if err == nil {
+			conn.Close()
+		}
+		return err == nil
+	}
+
+	reconcile("create")
+	if err := directory.SetPassword(ctx, dn, "integration password"); err != nil {
+		t.Fatalf("set password: %v", err)
+	}
+	if got := lock(); len(got) != 0 || !binds() {
+		t.Fatalf("an active person: lock=%v, binds=%v", got, binds())
+	}
+	desired.Users[0].Status = "disabled"
+	reconcile("disable")
+	if got := lock(); !slices.Equal(got, []string{permanentLock}) || binds() {
+		t.Fatalf("a disabled person: lock=%v, binds=%v", got, binds())
+	}
+	desired.Users[0].Status = "active"
+	reconcile("reactivate")
+	if got := lock(); len(got) != 0 || !binds() {
+		t.Fatalf("a reactivated person: lock=%v, binds=%v", got, binds())
+	}
+
+	stamp := time.Now().UTC().Format("20060102150405Z")
+	if err := directory.ModifyEntry(ctx, dn, nil, map[string][]string{"pwdAccountLockedTime": {stamp}}); err != nil {
+		t.Fatalf("lock as ppolicy does: %v", err)
+	}
+	if result := reconcile("ppolicy's lock"); result.UsersUpdated != 0 {
+		t.Fatalf("sync changed a person ppolicy locked: %+v", result)
+	}
+	if got := lock(); !slices.Equal(got, []string{stamp}) || binds() {
+		t.Fatalf("ppolicy's lock: lock=%v, binds=%v", got, binds())
+	}
+}
+
+// The test directory loads rfc2307bis, so Grant's classes fit it; a class
+// list that can't hold mail is refused before anything is written.
+func TestSchemaCheckReadsTheDirectory(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, directory := integrationSubtree(t, ctx, "grant-schema")
+	if err := directory.CheckSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	directory.config.UserObjectClasses = []string{"top", "person", "posixAccount"}
+	if err := directory.CheckSchema(ctx); err == nil || !strings.Contains(err.Error(), "doesn't allow mail") {
+		t.Fatalf("a class list without mail: %v", err)
+	}
+}

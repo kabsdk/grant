@@ -1,0 +1,24 @@
+# Weekly pull requests for Go modules, the Dockerfile's base images (tag and
+# digest), the demo's Compose images, workflow actions (pinned to commits),
+# and the browser tests' Python packages.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule: {interval: weekly}
+    groups:
+      go-modules: {patterns: ["*"]}
+  - package-ecosystem: docker
+    directory: /
+    schedule: {interval: weekly}
+  - package-ecosystem: docker-compose
+    directory: /examples
+    schedule: {interval: weekly}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+    groups:
+      actions: {patterns: ["*"]}
+  - package-ecosystem: pip
+    directory: /test/e2e
+    schedule: {interval: weekly}

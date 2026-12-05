@@ -240,10 +240,18 @@ func TestAPIResponsesMatchOpenAPI(t *testing.T) {
 		t.Fatalf("metrics: %d %s", metrics.Code, metrics.Header().Get("Content-Type"))
 	}
 	for _, line := range []string{"grant_ldap_sync_status{status=\"idle\"} 1", "grant_ldap_sync_status{status=\"failed\"} 0",
-		"grant_ldap_sync_last_success_timestamp_seconds 0", "grant_account_mail_waiting 0", "grant_account_mail_failed 0"} {
+		"grant_ldap_sync_last_success_timestamp_seconds 0", "grant_account_mail_waiting 0", "grant_account_mail_failed 0", "grant_account_mail_failed_total 0",
+		"grant_build_info{version=\"development\"} 1"} {
 		if !strings.Contains(metrics.Body.String(), line+"\n") {
 			t.Errorf("metrics lack %q:\n%s", line, metrics.Body.String())
 		}
+	}
+	// Other tests here may sign in as administrator, so only the name is sure.
+	if !strings.Contains(metrics.Body.String(), "\ngrant_break_glass_sign_ins_total ") {
+		t.Errorf("metrics lack grant_break_glass_sign_ins_total:\n%s", metrics.Body.String())
+	}
+	if strings.Contains(metrics.Body.String(), "grant_ldap_sync_duration_seconds") {
+		t.Error("a sync duration is reported before any run")
 	}
 	if strings.Contains(metrics.Body.String(), "grant_password_rules_applied") {
 		t.Error("password rules are reported without My account, which applies them")
@@ -313,6 +321,12 @@ func TestAPIResponsesMatchOpenAPI(t *testing.T) {
 	expect(call(http.MethodPut, "/api/v1/services/matrix/roles/r_matrix_admin", ""), http.StatusCreated)
 	expect(call(http.MethodDelete, "/api/v1/services/matrix/roles/r_matrix_admin", ""), http.StatusNoContent)
 	patch("/api/v1/services/matrix", `{"description":"Chat and calls."}`)
+	expect(call(http.MethodPut, "/api/v1/services/matrix/audience/g_matrix_user", ""), http.StatusCreated)
+	expect(call(http.MethodPut, "/api/v1/services/matrix/audience/g_matrix_user", ""), http.StatusNoContent)
+	if audience, _ := get("/api/v1/services/matrix")["audience"].([]any); len(audience) != 1 || audience[0] != "g_matrix_user" {
+		t.Fatalf("the service doesn't name who can ask: %v", audience)
+	}
+	expect(call(http.MethodDelete, "/api/v1/services/matrix/audience/g_matrix_user", ""), http.StatusNoContent)
 	get("/api/v1/services/matrix/history")
 
 	// Delegations.
@@ -333,8 +347,14 @@ func TestAPIResponsesMatchOpenAPI(t *testing.T) {
 	get("/api/v1/access-requests")
 	get("/api/v1/access-requests?view=approvals")
 	get("/api/v1/access-requests/" + decided.ID)
-	expect(call(http.MethodPost, "/api/v1/access-requests/"+decided.ID+"/decisions", `{"type":"approval_decision","decision":"approve"}`), http.StatusOK)
-	cancelled := expect(call(http.MethodPost, "/api/v1/access-requests", `{"type":"access_request","subject":"bob","target":{"type":"role","name":"r_matrix_admin"},"reason":"On call."}`), http.StatusCreated)
+	approved := expect(call(http.MethodPost, "/api/v1/access-requests/"+decided.ID+"/decisions", `{"type":"approval_decision","decision":"approve","duration":"1m"}`), http.StatusOK)
+	if approved["gives"] != "1m" || approved["ends_on"] != application.LimitEnd("1m", application.Today()).Format(time.DateOnly) || approved["service"] != nil {
+		t.Fatalf("approved for a month: %v", approved)
+	}
+	cancelled := expect(call(http.MethodPost, "/api/v1/access-requests", `{"type":"access_request","subject":"bob","target":{"type":"role","name":"r_matrix_admin"},"reason":"On call.","duration":"1w"}`), http.StatusCreated)
+	if cancelled["duration"] != "1w" || cancelled["ends_on"] != nil || cancelled["keep_longer"] != false {
+		t.Fatalf("asked for a week: %v", cancelled)
+	}
 	cancelledID, _ := cancelled["uid"].(string)
 	expect(call(http.MethodPost, "/api/v1/access-requests/"+cancelledID+"/cancellation", ""), http.StatusOK)
 	get("/api/v1/access-requests/" + cancelledID + "/history")

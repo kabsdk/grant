@@ -53,6 +53,13 @@ func (s *Service) ReconcilePersonPasswordPolicy(ctx context.Context, projector P
 		if tag.RowsAffected() != 1 {
 			return &AppError{Kind: KindConflict, Message: "person policy changed during projection"}
 		}
+		// The rules are applied again every five minutes, and every ten
+		// seconds while LDAP refuses them: history keeps only a new outcome.
+		already := policy.ProjectionStatus == status &&
+			(status != "applied" || policy.AppliedRevision != nil && *policy.AppliedRevision == policy.Revision)
+		if already {
+			return nil
+		}
 		return s.recordGeneric(ctx, tx, "person_password_policy."+status, personPolicyAudit(policy))
 	})
 	if err != nil {
@@ -63,7 +70,7 @@ func (s *Service) ReconcilePersonPasswordPolicy(ctx context.Context, projector P
 
 // SetPersonPasswordPolicy changes the password rules for every person. Root
 // owners change them from management; Grant then applies them to LDAP.
-func (s *Service) SetPersonPasswordPolicy(ctx context.Context, expected int64, minimum, age, history int, requireSpecial bool) (PersonPasswordPolicy, error) {
+func (s *Service) SetPersonPasswordPolicy(ctx context.Context, expected int64, minimum, age, history int, requireMix, requireSpecial bool) (PersonPasswordPolicy, error) {
 	if minimum < personpassword.MinimumLength || minimum > personpassword.MaximumLength || age != 0 && (age < 3600 || age > 31536000) || history < 0 || history > 24 {
 		return PersonPasswordPolicy{}, &AppError{Kind: KindValidation, Message: fmt.Sprintf("minimum length must be %d–%d, expiry off or 1 hour to 1 year, and history 0–24", personpassword.MinimumLength, personpassword.MaximumLength)}
 	}
@@ -84,11 +91,11 @@ func (s *Service) SetPersonPasswordPolicy(ctx context.Context, expected int64, m
 		if current.Revision != expected {
 			return precondition("password rules")
 		}
-		if current.MinimumLength == minimum && current.MaximumAgeSeconds == age && current.HistoryCount == history && current.RequireSpecial == requireSpecial {
+		if current.MinimumLength == minimum && current.MaximumAgeSeconds == age && current.HistoryCount == history && current.RequireMix == requireMix && current.RequireSpecial == requireSpecial {
 			out = current
 			return nil
 		}
-		if _, err = tx.Exec(ctx, `UPDATE person_password_policy SET minimum_length=$2,maximum_age_seconds=$3,history_count=$4,require_special=$5 WHERE revision=$1`, expected, minimum, age, history, requireSpecial); err != nil {
+		if _, err = tx.Exec(ctx, `UPDATE person_password_policy SET minimum_length=$2,maximum_age_seconds=$3,history_count=$4,require_mix=$5,require_special=$6 WHERE revision=$1`, expected, minimum, age, history, requireMix, requireSpecial); err != nil {
 			return err
 		}
 		if out, err = personpassword.Read(ctx, tx); err != nil {
@@ -102,5 +109,5 @@ func (s *Service) SetPersonPasswordPolicy(ctx context.Context, expected int64, m
 func personPolicyAudit(p personpassword.Policy) map[string]string {
 	return map[string]string{"policy": "person", "revision": strconv.FormatInt(p.Revision, 10),
 		"minimum_length": strconv.Itoa(p.MinimumLength), "maximum_age_seconds": strconv.Itoa(p.MaximumAgeSeconds),
-		"history_count": strconv.Itoa(p.HistoryCount), "require_special": strconv.FormatBool(p.RequireSpecial), "denylist_revision": p.DenylistRevision}
+		"history_count": strconv.Itoa(p.HistoryCount), "require_mix": strconv.FormatBool(p.RequireMix), "require_special": strconv.FormatBool(p.RequireSpecial), "denylist_revision": p.DenylistRevision}
 }

@@ -1,0 +1,13 @@
+{{define "confirm"}}{{template "head" .}}{{$d := .Data}}
+<div class="auth-card">
+<h1>Confirm it's you</h1>
+<p>Seeing passwords, making tokens and reset links, and changing who manages what need a recent sign-in. Confirming lasts 10 minutes.</p>
+{{if eq $d.Method "oidc"}}
+<div class="formacts"><a class="button primary" href="/confirm/oidc?next={{$d.Next | urlquery}}">Sign in again with {{$d.ProviderName}}</a><a class="button" href="{{$d.Next}}">Cancel</a></div>
+{{else}}
+<form method="post" action="/confirm">
+{{template "csrf" .}}<input type="hidden" name="next" value="{{$d.Next}}">
+<label for="password">{{if $d.Administrator}}Administrator password{{else}}Your password{{end}}</label><input id="password" type="password" name="password" autocomplete="current-password" autofocus required>
+<div class="formacts"><button type="submit" class="primary">Confirm</button><a class="button" href="{{$d.Next}}">Cancel</a></div></form>
+{{end}}
+</div>{{template "foot" .}}{{end}}

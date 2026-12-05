@@ -29,6 +29,12 @@ func (s *scannerBackend) VerifyEmailFromLink(context.Context, p.Secret, p.Limite
 }
 
 func (*scannerBackend) Ready(context.Context) error { return nil }
+func (*scannerBackend) RequestNav(context.Context, p.Secret) (*p.RequestNav, error) {
+	return &p.RequestNav{Username: "person"}, nil
+}
+func (*scannerBackend) Requests(context.Context, p.Secret, p.RequestQuery) (*p.RequestList, error) {
+	return &p.RequestList{}, nil
+}
 func (*scannerBackend) Context(context.Context, p.Secret, []p.Family) (*p.Context, error) {
 	return &p.Context{Family: "account", CSRFToken: p.Secret(strings.Repeat("A", 43)), ExpiresAt: "2099-01-01T00:00:00Z"}, nil
 }
@@ -96,7 +102,7 @@ func TestEmailLinkCheckVerifiesWithoutSigningIn(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w.Body.String()
 	}
-	for outcome, want := range map[string]string{"verified": "verified", "sign_in": "sign_in", "used": "already been used", "expired": "has expired", "invalid": "no longer valid"} {
+	for outcome, want := range map[string]string{"verified": "verified", "verified_reset": "verified_reset", "sign_in": "sign_in", "used": "already been used", "expired": "has expired", "invalid": "no longer valid"} {
 		backend.outcome = outcome
 		if got := check(true); !strings.Contains(got, want) {
 			t.Fatalf("%s explained as %q", outcome, got)

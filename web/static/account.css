@@ -1,5 +1,5 @@
-/* My account: an ink top bar, one centred column per task (narrow for forms, wider for the account
-   and services), panels with clear edges. Everything is in this file; the pages load nothing else. */
+/* My account: an ink top bar, one centred column per task (narrow for forms, wider for the account,
+   services and requests), panels with clear edges. Everything is in this file; the pages load nothing else. */
 :root {
   --bg: #f3f5f7; --surface: #ffffff; --surface-2: #edf0f3; --line: #dce2e7; --line-strong: #c3ccd4;
   --fg: #16202a; --muted: #56626e; --accent: #1a5fc2; --accent-soft: #e3ecf9; --accent-fg: #ffffff;
@@ -10,8 +10,16 @@
   --r: 6px;
   color-scheme: light;
 }
+/* Dark follows the system, unless the person chose a look on the overview (data-theme on <html>). */
+:root[data-theme="dark"] {
+    --bg: #0e1317; --surface: #151c22; --surface-2: #1b242b; --line: #29343d; --line-strong: #3a4753;
+    --fg: #dce4ea; --muted: #96a3ae; --accent: #74a3ff; --accent-soft: #1a2a42; --accent-fg: #0e1317;
+    --ink: #0a0e12; --ink-fg: #dce4ea; --ink-muted: #8a9aa7; --ink-line: #26313b;
+    --good: #4fd08a; --good-soft: #12301f; --warn: #efb23a; --warn-soft: #382c14; --bad: #ff7a7a; --bad-soft: #3a1c1e;
+    color-scheme: dark;
+}
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme]) {
     --bg: #0e1317; --surface: #151c22; --surface-2: #1b242b; --line: #29343d; --line-strong: #3a4753;
     --fg: #dce4ea; --muted: #96a3ae; --accent: #74a3ff; --accent-soft: #1a2a42; --accent-fg: #0e1317;
     --ink: #0a0e12; --ink-fg: #dce4ea; --ink-muted: #8a9aa7; --ink-line: #26313b;
@@ -32,7 +40,6 @@ code, .mono { font-family: var(--font-mono); font-size: .92em; }
 .top-in { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; min-height: 52px; padding: 0 max(16px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px)); }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
 .brand small { color: var(--ink-muted); font-weight: 400; font-size: 14px; }
-.mark { width: 22px; height: 22px; border-radius: 5px; background: var(--accent); color: var(--accent-fg); display: grid; place-items: center; font-size: 12px; font-weight: 600; }
 .top nav { display: flex; gap: 20px; }
 .top nav a { color: var(--ink-muted); text-decoration: none; padding: 14px 0 12px; border-bottom: 2px solid transparent; }
 .top nav a:hover { color: var(--ink-fg); }
@@ -44,7 +51,7 @@ code, .mono { font-family: var(--font-mono); font-size: .92em; }
 main { padding: 32px max(16px, env(safe-area-inset-right, 0px)) 64px max(16px, env(safe-area-inset-left, 0px)); }
 .col { max-width: 440px; margin: 0 auto; display: grid; gap: 16px; }
 .col.mid { max-width: 560px; }
-.col.wide { max-width: 900px; }
+.col.wide { max-width: 1080px; }
 .col + .col { margin-top: 16px; }
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 24px; min-width: 0; }
 h1 { font-size: 24px; line-height: 1.25; margin: 0 0 6px; font-weight: 600; text-wrap: balance; }
@@ -116,3 +123,114 @@ tr:last-child td { border-bottom: 0; }
 .steps .d { color: var(--muted); }
 .center { text-align: center; }
 .done-mark { width: 52px; height: 52px; border-radius: 999px; display: grid; place-items: center; background: var(--good-soft); color: var(--good); margin: 0 auto; }
+
+/* One width for every page under the ink bar, so the lists fit and switching pages doesn't jump. */
+a.badge { text-decoration: none; }
+.col.wide .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.top nav a { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+/* On a phone the tabs take a row of their own, under the name and Sign out,
+   and scroll sideways within it, so the page itself never does. */
+@media (max-width: 560px) {
+  .top nav { order: 3; flex: 1 1 100%; gap: 18px; overflow-x: auto; scrollbar-width: none; }
+  .top nav::-webkit-scrollbar { display: none; }
+}
+.top nav .count { min-width: 20px; padding: 0 7px; border-radius: 999px; background: var(--ink-line); color: var(--ink-fg); font-size: 12px; font-weight: 600; line-height: 19px; text-align: center; }
+.top nav a[aria-current="page"] .count { background: var(--accent); color: var(--accent-fg); }
+select, textarea { font: inherit; width: 100%; padding: 8px 11px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); color: var(--fg); }
+select { min-height: 42px; }
+textarea { resize: vertical; min-height: 76px; }
+select:focus-visible, textarea:focus-visible { outline-offset: 0; border-color: var(--accent); }
+h3 { font-size: 15px; margin: 0; font-weight: 600; }
+.muted { color: var(--muted); }
+td.right { text-align: right; }
+table.access td { vertical-align: middle; }
+.panel > .head h2 { margin: 0; }
+
+/* A list of things, one per row, with what to do on the right. */
+.roles li > div:first-child { min-width: 0; flex: 1 1 320px; }
+.roles .state { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.roles li.open { padding-bottom: 0; }
+
+/* The small form under a role: how long, and why. It opens from its button, a details summary. */
+.asking > summary { list-style: none; }
+.asking > summary::-webkit-details-marker { display: none; }
+.asking[open] { flex: 1 0 100%; }
+.asking[open] > summary { display: none; }
+.ask { background: var(--surface-2); border-radius: var(--r); padding: 16px; display: grid; grid-template-columns: 150px minmax(0, 440px); gap: 12px 16px; align-items: start; margin: 2px 0 12px; }
+.ask > label { padding-top: 9px; }
+.ask .hint { margin-top: 6px; }
+.ask .row { grid-column: 2; }
+
+/* Facts: one per row, the label on the left. */
+.facts { display: grid; }
+.facts > div { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 14px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.facts > div:first-child { padding-top: 0; }
+.facts > div:last-child { border-bottom: 0; padding-bottom: 0; }
+.facts .k { font-size: 14px; }
+.facts .v2 { min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
+.facts .v2 .hint, .facts .v2 .mono { margin-left: 6px; }
+.facts .v2 .badge { margin-left: 8px; }
+.facts .v2 div.hint { margin-left: 0; }
+
+/* Lists of requests. */
+.listbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.listbar input { max-width: 340px; min-height: 38px; }
+.listbar .hint { margin-left: auto; }
+.tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--line); }
+.tabs a { color: var(--muted); text-decoration: none; padding: 0 0 10px; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+.tabs a:hover { color: var(--fg); }
+.tabs a[aria-current="page"] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 500; }
+.tabs .n { color: var(--muted); margin-left: 4px; font-size: 13.5px; }
+table.reqs { table-layout: fixed; }
+table.reqs td, table.reqs th { overflow: hidden; text-overflow: ellipsis; }
+table.reqs td { white-space: nowrap; }
+table.reqs td .hint { overflow: hidden; text-overflow: ellipsis; }
+table.reqs tbody tr { cursor: pointer; }
+table.reqs tbody tr:hover td { background: var(--surface-2); }
+table.reqs td:first-child, table.reqs th:first-child { padding-left: 8px; }
+table.mine col:nth-child(1) { width: 34%; } table.mine col:nth-child(2) { width: 20%; } table.mine col:nth-child(3) { width: 16%; }
+table.mine col:nth-child(4) { width: 14%; } table.mine col:nth-child(5) { width: 16%; }
+table.decides col:nth-child(1) { width: 15%; } table.decides col:nth-child(2) { width: 19%; } table.decides col:nth-child(3) { width: 24%; }
+table.decides col:nth-child(4) { width: 17%; } table.decides col:nth-child(5) { width: 13%; } table.decides col:nth-child(6) { width: 12%; }
+td a.rowlink { color: var(--fg); font-weight: 600; text-decoration: none; }
+td a.rowlink:hover { color: var(--accent); }
+td .hint { display: block; }
+.pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; }
+.pager .row { gap: 8px; }
+.pager .off { opacity: .45; pointer-events: none; }
+
+/* A request page: the decision first, then what it is. */
+.reqhead { display: grid; gap: 6px; }
+.reqhead .row { gap: 10px; }
+.decide > form + form:not([hidden]) { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
+.decide .fields .hint { margin: 6px 0 0; }
+.decide .fields { display: grid; grid-template-columns: minmax(0, 280px) minmax(0, 280px); gap: 12px 16px; align-items: start; }
+/* Without the password, the hint under How long may use both columns. */
+.decide .fields > .field:only-child { grid-column: 1 / -1; }
+.decide .fields > .field:only-child select { max-width: 280px; }
+.decide textarea { max-width: 576px; }
+.decide .why { display: grid; gap: 2px; overflow-wrap: anywhere; white-space: pre-line; }
+table.brings td:last-child, table.brings th:last-child { text-align: right; }
+table.hist td:first-child { white-space: nowrap; color: var(--muted); width: 150px; }
+table.hist td:last-child { color: var(--muted); white-space: nowrap; text-align: right; }
+
+/* Overview: what waits for you, and the look. */
+.waits li .name { font-weight: 500; }
+.foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.look { gap: 6px; }
+.look button[aria-pressed="true"] { color: var(--fg); border-color: var(--line-strong); background: var(--surface); }
+@media (max-width: 720px) { .col.wide .grid { grid-template-columns: 1fr; } .ask, .facts > div, .decide .fields { grid-template-columns: 1fr; } .ask .row { grid-column: 1; } }
+
+/* On a phone, a list of requests and a request's history show each row as a block: its values one under
+   another, each after its column's name. */
+@media (max-width: 640px) {
+  table.reqs, table.reqs tbody, table.reqs tr, table.reqs td, table.hist, table.hist tbody, table.hist tr, table.hist td { display: block; width: auto; }
+  table.reqs thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  table.reqs tr, table.hist tr { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  table.reqs tbody tr:last-child, table.hist tr:last-child { border-bottom: 0; }
+  table.reqs td, table.hist td { border: 0; padding: 1px 0; white-space: normal; overflow: visible; }
+  table.reqs td:first-child { padding-left: 0; }
+  table.reqs td[data-label]::before { content: attr(data-label); display: inline-block; width: 104px; color: var(--muted); font-size: 13.5px; }
+  table.reqs td[data-label] .hint { display: inline; margin-left: 6px; }
+  table.hist td:first-child, table.hist td:last-child { width: auto; text-align: left; font-size: 13.5px; }
+}

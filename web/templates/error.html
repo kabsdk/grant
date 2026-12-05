@@ -1,1 +1,2 @@
-{{define "error"}}{{template "head" .}}<h1>{{.Data.Heading}}</h1><p>{{.Data.Message}}</p><p><a href="{{.Data.BackURL}}">Go back</a></p>{{template "foot" .}}{{end}}
+{{define "error"}}{{template "head" .}}<div class="tb"><div class="tb-t"><h1>{{.Data.Heading}}</h1></div></div>
+<div class="panel pad">{{if ne .Data.Message .Error}}<p class="lead">{{.Data.Message}}</p>{{end}}<div class="btnrow"><a class="button" href="{{.Data.BackURL}}">{{icon "back"}}Go back</a></div></div>{{template "foot" .}}{{end}}

@@ -2,6 +2,7 @@ package ldapreconcile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"grant/internal/application"
 	"slices"
@@ -122,12 +123,19 @@ type Result struct {
 	MembershipsAdded   int
 	MembershipsRemoved int
 	PasswordsWritten   int
-	Errors             []string
+	// UIDs and GIDs are the numbers the directory's entries hold, and those
+	// of the entries a first sync deleted: Grant doesn't give them out again.
+	UIDs, GIDs []int
+	Errors     []string
 	// Planned describes every change; a dry run fills it and applies nothing.
 	Planned []string
 	// Waiting is set by a plan for a Grant that has never synced and found
 	// entries: Planned then lists what a root owner must agree to delete.
 	Waiting bool
+	// A dry run also lists the user and group entries it would delete, and
+	// counts its other changes, those to the sign-in timing entry aside.
+	DeleteUsers, DeleteGroups []string
+	OtherChanges              int
 }
 
 type EmailProjection = application.LDAPEmailProjection
@@ -135,7 +143,9 @@ type EmailProjection = application.LDAPEmailProjection
 // Grant writes these POSIX and inetOrgPerson attributes and the optional
 // configured account lock. Passwords are never compared: kept service-account
 // passwords are written separately, only when LDAP lacks them.
-var managedUserAttributes = []string{"cn", "sn", "mail", "uidNumber", "gidNumber", "homeDirectory", "loginShell"}
+// managedUserAttributes leaves out gecos: it holds only ASCII, and sssd shows
+// cn when it is missing.
+var managedUserAttributes = []string{"cn", "sn", "displayName", "mail", "uidNumber", "gidNumber", "homeDirectory", "loginShell"}
 var managedGroupAttributes = []string{"gidNumber", "description"}
 
 type userPlan struct {
@@ -187,20 +197,12 @@ type groupPlan struct {
 // takes such an entry over, so a kept password is never written to an account
 // Grant did not create.
 //
-// When the plan would remove more than MaxRemovalsPerRun things (memberships,
-// users, account locks, and a deleted group's members), the run applies
-// additions and reports the skipped removals, so wrong or empty data in Grant
-// cannot wipe the directory.
-//
 // The one entry below the bases that is Grant's without being a user's is the
 // sign-in timing entry at SignInTimingDN. Grant creates it when it is missing,
 // gives it a new random password as SignInTiming says, and never deletes it or
 // counts it as a user.
 func Reconcile(ctx context.Context, config Config, desired DesiredState, directory Directory, dryRun bool) (Result, error) {
 	result := Result{DesiredUsers: len(desired.Users), DesiredGroups: len(desired.Groups)}
-	if config.MaxRemovalsPerRun < 0 {
-		return result, fmt.Errorf("the removal limit must not be negative")
-	}
 	observedUsers, err := directory.ListUsers(ctx)
 	if err != nil {
 		return result, fmt.Errorf("read LDAP users: %w", err)
@@ -215,6 +217,16 @@ func Reconcile(ctx context.Context, config Config, desired DesiredState, directo
 		return result, fmt.Errorf("read the sign-in timing entry: %w", err)
 	}
 	result.ObservedUsers, result.ObservedGroups = len(observedUsers), len(observedGroups)
+	for _, entry := range observedUsers {
+		if n, err := strconv.Atoi(firstValue(entry.Attributes["uidnumber"])); err == nil {
+			result.UIDs = append(result.UIDs, n)
+		}
+	}
+	for _, entry := range observedGroups {
+		if n, err := strconv.Atoi(firstValue(entry.Attributes["gidnumber"])); err == nil {
+			result.GIDs = append(result.GIDs, n)
+		}
+	}
 	sort.Slice(observedUsers, func(i, j int) bool { return normalizeDN(observedUsers[i].DN) < normalizeDN(observedUsers[j].DN) })
 	sort.Slice(observedGroups, func(i, j int) bool { return normalizeDN(observedGroups[i].DN) < normalizeDN(observedGroups[j].DN) })
 
@@ -354,6 +366,13 @@ func Reconcile(ctx context.Context, config Config, desired DesiredState, directo
 			}
 			continue
 		}
+		if lock := strings.ToLower(config.AccountLockAttribute); config.ppolicyLock() && len(want[lock]) == 0 {
+			// A lock ppolicy set after wrong passwords ends by itself; only
+			// Grant's own permanent lock is Grant's to lift.
+			if held := current.Attributes[lock]; len(held) == 1 && held[0] != permanentLock {
+				want[lock] = held
+			}
+		}
 		plan := userPlan{username: user.Username, dn: current.DN, projectionID: projectionID,
 			addClasses: missingClasses(current.ObjectClasses, config.UserObjectClasses),
 			replace:    changedAttributes(current.Attributes, want)}
@@ -454,48 +473,19 @@ func Reconcile(ctx context.Context, config Config, desired DesiredState, directo
 		plans = append(plans, groupPlan{name: name, current: entry, deleteReason: "delete unknown group"})
 	}
 
-	// A deleted group counts by its members, so deleting a few large groups
-	// is not mistaken for a small change.
-	removals := 0
-	for _, plan := range plans {
-		removals += len(plan.remove)
-		if plan.deleteReason != "" {
-			removals += max(1, len(plan.current.Members))
-		}
-	}
-	lock := strings.ToLower(config.AccountLockAttribute)
-	for _, plan := range userPlans {
-		if plan.deleteReason != "" {
-			removals++
-		}
-		if lock != "" && len(plan.replace[lock]) > 0 {
-			removals++
-		}
-	}
-	if removals > config.MaxRemovalsPerRun {
-		result.Errors = append(result.Errors, fmt.Sprintf(
-			"skipped all %d planned removals because the limit is %d per run; check that Grant's data is correct, "+
-				"then raise ldap.sync.max_removals_per_run for one run if the removals are intended", removals, config.MaxRemovalsPerRun))
-		for index := range plans {
-			plans[index].remove, plans[index].deleteReason = nil, ""
-		}
-		kept := userPlans[:0]
-		for _, plan := range userPlans {
-			if plan.deleteReason != "" {
-				continue
-			}
-			if lock != "" && len(plan.replace[lock]) > 0 {
-				delete(plan.replace, lock)
-			}
-			if !plan.create && len(plan.replace) == 0 && len(plan.addClasses) == 0 {
-				continue
-			}
-			kept = append(kept, plan)
-		}
-		userPlans = kept
-	}
 	if dryRun {
 		result.Planned = describePlan(userPlans, timing, plans, passwordPlans)
+		for _, plan := range userPlans {
+			if plan.deleteReason != "" {
+				result.DeleteUsers = append(result.DeleteUsers, plan.dn)
+			}
+		}
+		for _, plan := range plans {
+			if plan.deleteReason != "" {
+				result.DeleteGroups = append(result.DeleteGroups, plan.current.DN)
+			}
+		}
+		result.OtherChanges = len(result.Planned) - len(timing.describe()) - len(result.DeleteUsers) - len(result.DeleteGroups)
 		return result, nil
 	}
 	return apply(ctx, config, directory, desired, userPlans, timing, plans, passwordPlans, result)
@@ -614,15 +604,11 @@ func apply(ctx context.Context, config Config, directory Directory, desired Desi
 			}
 			continue
 		}
-		// A user whose entry could not be created must not be added, and the
-		// group then keeps its other members until the next run.
-		var skipped bool
-		plan.members, skipped = withoutFailed(plan.members, failedUsers)
-		var skippedAdd bool
-		plan.add, skippedAdd = withoutFailed(plan.add, failedUsers)
-		if skipped || skippedAdd {
-			plan.remove = nil
-		}
+		// A user whose entry could not be created or changed is not added. A
+		// removal waits only when it is that same person's, under another DN.
+		held := map[string]bool{}
+		plan.members = withoutFailed(plan.members, failedUsers, held)
+		plan.add = withoutFailed(plan.add, failedUsers, held)
 		if plan.create {
 			if len(plan.members) == 0 && !config.AllowEmptyGroups {
 				continue
@@ -644,24 +630,45 @@ func apply(ctx context.Context, config Config, directory Directory, desired Desi
 				result.GroupsUpdated++
 			}
 		}
-		addFailed := false
 		if len(plan.add) > 0 {
-			if err := directory.AddMembers(ctx, plan.current, plan.add); err != nil {
-				addFailed = true
-				result.Errors = append(result.Errors, fmt.Sprintf("add members to %s: %v", plan.name, err))
-			} else {
+			if err := directory.AddMembers(ctx, plan.current, plan.add); err == nil {
 				result.MembershipsAdded += len(plan.add)
+			} else {
+				// One bad value fails the whole change: add them one at a
+				// time, so only those that fail wait.
+				for _, dn := range plan.add {
+					if err := directory.AddMembers(ctx, plan.current, []string{dn}); err != nil {
+						held[rdnValue(dn)] = true
+						result.Errors = append(result.Errors, fmt.Sprintf("add %s to %s: %v", dn, plan.name, err))
+					} else {
+						result.MembershipsAdded++
+					}
+				}
 			}
 		}
-		// Never remove access when adding the desired access failed.
+		// Never take access from someone whose new access couldn't be added.
+		var waiting []string
+		plan.remove = slices.DeleteFunc(plan.remove, func(dn string) bool {
+			if held[rdnValue(dn)] {
+				waiting = append(waiting, dn)
+				return true
+			}
+			return false
+		})
+		markFailed(failedRemovals, waiting)
 		if len(plan.remove) > 0 {
-			if addFailed {
-				markFailed(failedRemovals, plan.remove)
-			} else if err := directory.RemoveMembers(ctx, plan.current, plan.remove); err != nil {
-				markFailed(failedRemovals, plan.remove)
-				result.Errors = append(result.Errors, fmt.Sprintf("remove members from %s: %v", plan.name, err))
-			} else {
+			if err := directory.RemoveMembers(ctx, plan.current, plan.remove); err == nil {
 				result.MembershipsRemoved += len(plan.remove)
+			} else {
+				// As for adds: one at a time, so only those that fail stay.
+				for _, dn := range plan.remove {
+					if err := directory.RemoveMembers(ctx, plan.current, []string{dn}); err != nil {
+						markFailed(failedRemovals, []string{dn})
+						result.Errors = append(result.Errors, fmt.Sprintf("remove %s from %s: %v", dn, plan.name, err))
+					} else {
+						result.MembershipsRemoved++
+					}
+				}
 			}
 		}
 	}
@@ -695,10 +702,54 @@ func (p userPlan) label() string {
 }
 
 // Inventory is the user and group entries below Grant's bases, by DN.
-type Inventory struct{ Users, Groups []string }
+type Inventory struct {
+	Users, Groups []string
+	// Usernames maps a user entry's DN to its username attribute.
+	Usernames map[string]string
+	// UIDs and GIDs are the numbers the entries hold.
+	UIDs, GIDs []int
+}
 
 // Entries lists the users, then the groups.
 func (i Inventory) Entries() []string { return append(append([]string(nil), i.Users...), i.Groups...) }
+
+// People lists the user entries whose username is a person's in desired who
+// isn't retired: deleting the entry deletes that person's directory password.
+func (i Inventory) People(desired DesiredState) []string {
+	people := map[string]bool{}
+	for _, user := range desired.Users {
+		if user.Kind == "person" && user.Status != "retired" {
+			people[strings.ToLower(user.Username)] = true
+		}
+	}
+	var out []string
+	for _, dn := range i.Users {
+		if people[strings.ToLower(i.Usernames[dn])] {
+			out = append(out, dn)
+		}
+	}
+	return out
+}
+
+// Sample is at most n entries to show: people first, then the other users
+// and the groups, half each where both have more than fits.
+func (i Inventory) Sample(people []string, n int) []string {
+	person := map[string]bool{}
+	for _, dn := range people {
+		person[dn] = true
+	}
+	out := append([]string(nil), people[:min(len(people), n)]...)
+	var others []string
+	for _, dn := range i.Users {
+		if !person[dn] {
+			others = append(others, dn)
+		}
+	}
+	left := n - len(out)
+	groups := min(len(i.Groups), max(left/2, left-len(others)))
+	out = append(out, others[:min(len(others), left-groups)]...)
+	return append(out, i.Groups[:groups]...)
+}
 
 // ReadInventory lists what is below Grant's bases. A Grant that has never
 // synced did not create any of it.
@@ -712,11 +763,19 @@ func ReadInventory(ctx context.Context, directory Directory) (Inventory, error) 
 	if err != nil {
 		return inventory, fmt.Errorf("read LDAP groups: %w", err)
 	}
+	inventory.Usernames = make(map[string]string, len(users))
 	for _, user := range users {
 		inventory.Users = append(inventory.Users, user.DN)
+		inventory.Usernames[user.DN] = user.Username
+		if n, err := strconv.Atoi(firstValue(user.Attributes["uidnumber"])); err == nil {
+			inventory.UIDs = append(inventory.UIDs, n)
+		}
 	}
 	for _, group := range groups {
 		inventory.Groups = append(inventory.Groups, group.DN)
+		if n, err := strconv.Atoi(firstValue(group.Attributes["gidnumber"])); err == nil {
+			inventory.GIDs = append(inventory.GIDs, n)
+		}
 	}
 	sort.Strings(inventory.Users)
 	sort.Strings(inventory.Groups)
@@ -725,9 +784,9 @@ func ReadInventory(ctx context.Context, directory Directory) (Inventory, error) 
 
 // Clear deletes every entry in inventory: the groups, then the users. It runs
 // once, for a Grant that has never synced, after a root owner agreed to
-// exactly this. The removal limit does not apply: a person has looked.
+// exactly this.
 func Clear(ctx context.Context, directory Directory, inventory Inventory) (Result, error) {
-	result := Result{ObservedUsers: len(inventory.Users), ObservedGroups: len(inventory.Groups)}
+	result := Result{ObservedUsers: len(inventory.Users), ObservedGroups: len(inventory.Groups), UIDs: inventory.UIDs, GIDs: inventory.GIDs}
 	for _, dn := range inventory.Groups {
 		if err := ctx.Err(); err != nil {
 			return result, err
@@ -845,6 +904,7 @@ func (c Config) userAttributes(user DesiredUser, primaryGID int) map[string][]st
 	attributes := map[string][]string{
 		"cn":            {user.DisplayName},
 		"sn":            {surname},
+		"displayname":   {user.DisplayName},
 		"mail":          nil,
 		"uidnumber":     {strconv.Itoa(user.UIDNumber)},
 		"gidnumber":     {strconv.Itoa(primaryGID)},
@@ -858,7 +918,7 @@ func (c Config) userAttributes(user DesiredUser, primaryGID int) map[string][]st
 		attribute := strings.ToLower(c.AccountLockAttribute)
 		attributes[attribute] = nil
 		if user.Status == "disabled" {
-			attributes[attribute] = []string{"true"}
+			attributes[attribute] = []string{c.lockValue()}
 		}
 	}
 	return attributes
@@ -880,6 +940,32 @@ func (c Config) userBaseDN(kind string) string {
 }
 
 func (c Config) sharedUserBase() bool { return equalDN(c.UsersBaseDN, c.ServiceAccountsBaseDN) }
+
+// CheckSubtrees refuses bases that overlap, and a Grant account inside one:
+// sync deletes what it didn't make below its bases, which would be its own
+// account. People and service accounts may share one base.
+func (c Config) CheckSubtrees() error {
+	var dns [4]*ldap.DN
+	for i, value := range []string{c.UsersBaseDN, c.ServiceAccountsBaseDN, c.GroupsBaseDN, c.BindDN} {
+		dn, err := ldap.ParseDN(value)
+		if err != nil {
+			return fmt.Errorf("%q is not a valid DN", value)
+		}
+		dns[i] = dn
+	}
+	people, services, groups, account := dns[0], dns[1], dns[2], dns[3]
+	within := func(dn, base *ldap.DN) bool { return dn.EqualFold(base) || base.AncestorOfFold(dn) }
+	overlap := func(a, b *ldap.DN) bool { return within(a, b) || within(b, a) }
+	switch {
+	case !people.EqualFold(services) && overlap(people, services):
+		return errors.New("ldap.service_accounts_base_dn must be ldap.users_base_dn itself or a separate subtree")
+	case overlap(groups, people) || overlap(groups, services):
+		return errors.New("ldap.groups_base_dn must be a separate subtree from the people and service-account bases")
+	case within(account, people) || within(account, services) || within(account, groups):
+		return errors.New("ldap.bind_dn must be outside Grant's bases: sync deletes the entries there that it didn't make")
+	}
+	return nil
+}
 
 func (c Config) userDN(user DesiredUser) string {
 	return c.UsernameAttribute + "=" + ldap.EscapeDN(user.Username) + "," + c.userBaseDN(user.Kind)
@@ -947,17 +1033,31 @@ func unionSorted(left, right []string) []string {
 	return sortedKeys(set)
 }
 
-func withoutFailed(values []string, failed map[string]bool) ([]string, bool) {
+// withoutFailed leaves out the DNs of failed users, and records whose they
+// are in held.
+func withoutFailed(values []string, failed, held map[string]bool) []string {
 	if len(failed) == 0 {
-		return values, false
+		return values
 	}
 	kept := make([]string, 0, len(values))
 	for _, value := range values {
-		if !failed[normalizeDN(value)] {
+		if failed[normalizeDN(value)] {
+			held[rdnValue(value)] = true
+		} else {
 			kept = append(kept, value)
 		}
 	}
-	return kept, len(kept) != len(values)
+	return kept
+}
+
+// rdnValue is the lower-case value of a DN's first attribute: a user entry's
+// username.
+func rdnValue(dn string) string {
+	parsed, err := ldap.ParseDN(dn)
+	if err != nil || len(parsed.RDNs) == 0 || len(parsed.RDNs[0].Attributes) == 0 {
+		return normalizeDN(dn)
+	}
+	return strings.ToLower(parsed.RDNs[0].Attributes[0].Value)
 }
 
 func markFailed(failed map[string]bool, values []string) {
@@ -982,17 +1082,15 @@ func sortedKeys[V any](values map[string]V) []string {
 	return out
 }
 
+// missingDNs are the DNs in left that right lacks.
 func missingDNs(left, right []string) []string {
+	have := make(map[string]bool, len(right))
+	for _, dn := range right {
+		have[normalizeDN(dn)] = true
+	}
 	var missing []string
 	for _, candidate := range left {
-		found := false
-		for _, existing := range right {
-			if equalDN(candidate, existing) {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !have[normalizeDN(candidate)] {
 			missing = append(missing, candidate)
 		}
 	}

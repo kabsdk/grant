@@ -3,14 +3,18 @@ package httpui
 import (
 	"context"
 	"crypto/subtle"
+	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"grant/internal/application"
 	"grant/internal/change"
+	"grant/internal/listen"
 )
 
 type uiIdentityValue struct {
@@ -31,7 +35,8 @@ type loginData struct {
 	Method       string
 	ProviderName string
 	BreakGlass   bool
-	SelfService  bool
+	// RecoveryHint: administrator was typed into the normal form.
+	RecoveryHint bool
 }
 
 func uiIdentity(ctx context.Context) (uiIdentityValue, bool) {
@@ -52,6 +57,50 @@ func (u *UI) csrfCookieName() string {
 	}
 	return "grant_csrf"
 }
+
+// browserCookieName keeps a known browser's token: a browser that signed in
+// before may still try a password while others' guesses lock the name.
+func (u *UI) browserCookieName() string {
+	if u.secureCookies {
+		return "__Host-grant_browser"
+	}
+	return "grant_browser"
+}
+
+func (u *UI) knownBrowser(r *http.Request) string {
+	if cookie, err := r.Cookie(u.browserCookieName()); err == nil {
+		return cookie.Value
+	}
+	return ""
+}
+
+// visitor is the address a request came from: the peer, or behind one of
+// management_ui.trusted_proxies, the one its X-Forwarded-For names. A proxy
+// that sends none leaves its visitors sharing its address, which is logged
+// once.
+func (u *UI) visitor(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return ""
+	}
+	peer, err := netip.ParseAddr(host)
+	if err != nil {
+		return ""
+	}
+	peer = peer.Unmap()
+	if !listen.Trusted(peer, u.trustedProxies) {
+		return peer.String()
+	}
+	if address, ok := listen.Visitor(r.Header.Values("X-Forwarded-For"), u.trustedProxies); ok {
+		return address.String()
+	}
+	missingForwardedFor.Do(func() {
+		log.Printf("management: the proxy at %s sent no X-Forwarded-For Grant can read, so its visitors share its address", peer)
+	})
+	return peer.String()
+}
+
+var missingForwardedFor sync.Once
 
 func (u *UI) oidcStateCookieName() string {
 	if u.secureCookies {
@@ -167,19 +216,40 @@ func (u *UI) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if u.signInMethod == application.SignInOIDC {
-		u.renderLogin(w, r, http.StatusUnauthorized, "Use single sign-on, or the break-glass form for administrator.", data)
+		u.renderLogin(w, r, http.StatusUnauthorized, "Use single sign-on, or Recovery sign in for administrator.", data)
 		return
 	}
-	session, err := u.app.LoginPassword(r.Context(), data.Username, r.PostForm.Get("password"))
+	session, err := u.app.SignIn(r.Context(), application.PasswordAttempt{Username: data.Username, Password: r.PostForm.Get("password"),
+		Address: u.visitor(r), KnownBrowser: u.knownBrowser(r)})
 	if err != nil {
-		if application.IsKind(err, application.KindUnauthorized) {
-			u.renderLogin(w, r, http.StatusUnauthorized, "Wrong username or password.", data)
-			return
+		if !u.signInRefused(w, r, err, data) {
+			u.appError(w, r, err, "/login")
 		}
-		u.appError(w, r, err, "/login")
 		return
 	}
 	u.finishLogin(w, r, session, data.Next)
+}
+
+// signInRefused shows a refusal on the sign-in page, where the person can
+// act on it: a wrong password, a locked username, too many attempts from
+// one network, an unreachable directory. It reports false for other errors.
+func (u *UI) signInRefused(w http.ResponseWriter, r *http.Request, err error, data loginData) bool {
+	switch {
+	case application.IsKind(err, application.KindUnauthorized):
+		if !data.BreakGlass && strings.EqualFold(strings.TrimSpace(data.Username), application.BreakGlassUsername) {
+			data.RecoveryHint = true
+			u.renderLogin(w, r, http.StatusUnauthorized, "", data)
+			return true
+		}
+		u.renderLogin(w, r, http.StatusUnauthorized, "Wrong username or password.", data)
+	case application.IsKind(err, application.KindRateLimited):
+		u.renderLogin(w, r, http.StatusTooManyRequests, err.Error(), data)
+	case application.IsKind(err, application.KindUnavailable):
+		u.renderLogin(w, r, http.StatusServiceUnavailable, err.Error(), data)
+	default:
+		return false
+	}
+	return true
 }
 
 func (u *UI) breakGlassForm(w http.ResponseWriter, r *http.Request) {
@@ -197,16 +267,12 @@ func (u *UI) breakGlassLogin(w http.ResponseWriter, r *http.Request) {
 		u.renderLogin(w, r, http.StatusUnauthorized, "Wrong username or password.", data)
 		return
 	}
-	// The peer address: behind a reverse proxy every visitor shares it, and
-	// the count is then per username, as it is for ordinary sign-in.
-	address, _, _ := net.SplitHostPort(r.RemoteAddr)
-	session, err := u.app.LoginBreakGlassFrom(r.Context(), address, data.Username, r.PostForm.Get("password"))
+	session, err := u.app.SignInBreakGlass(r.Context(), application.PasswordAttempt{Username: data.Username, Password: r.PostForm.Get("password"),
+		Address: u.visitor(r), KnownBrowser: u.knownBrowser(r)})
 	if err != nil {
-		if application.IsKind(err, application.KindUnauthorized) {
-			u.renderLogin(w, r, http.StatusUnauthorized, "Wrong username or password.", data)
-			return
+		if !u.signInRefused(w, r, err, data) {
+			u.appError(w, r, err, "/login/break-glass")
 		}
-		u.appError(w, r, err, "/login/break-glass")
 		return
 	}
 	u.finishLogin(w, r, session, data.Next)
@@ -242,20 +308,24 @@ func (u *UI) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	u.setOIDCStateCookie(w, "", -1)
 	if r.URL.Query().Get("error") != "" {
-		if err := u.app.RejectOIDCSignIn(r.Context(), r.URL.Query().Get("state")); err != nil {
+		if err := u.app.RejectOIDCSignIn(application.WithVisitor(r.Context(), u.visitor(r)), r.URL.Query().Get("state")); err != nil {
 			u.appError(w, r, err, "/login")
 			return
 		}
 		u.renderLogin(w, r, http.StatusUnauthorized, "Single sign-on could not be completed.", data)
 		return
 	}
-	session, next, err := u.app.CompleteOIDCSignIn(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"))
+	session, next, err := u.app.CompleteOIDCSignIn(application.WithVisitor(r.Context(), u.visitor(r)), r.URL.Query().Get("state"), r.URL.Query().Get("code"))
 	if err != nil {
 		if application.IsKind(err, application.KindUnauthorized) {
 			u.renderLogin(w, r, http.StatusUnauthorized, "Single sign-on could not be completed.", data)
 			return
 		}
 		u.appError(w, r, err, "/login")
+		return
+	}
+	if session.Confirmation {
+		u.done(w, r, safeNext(next), "Confirmed. You won't be asked again for 10 minutes.")
 		return
 	}
 	u.finishLogin(w, r, session, safeNext(next))
@@ -267,6 +337,10 @@ func (u *UI) renderLogin(w http.ResponseWriter, r *http.Request, status int, mes
 
 func (u *UI) finishLogin(w http.ResponseWriter, r *http.Request, session application.WebSession, next string) {
 	u.setSessionCookie(w, session.Token)
+	if session.KnownBrowser != "" {
+		http.SetCookie(w, &http.Cookie{Name: u.browserCookieName(), Value: session.KnownBrowser, Path: "/", MaxAge: 365 * 24 * 60 * 60,
+			Secure: u.secureCookies, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	}
 	// Rotate the independent CSRF secret at the authentication boundary.
 	http.SetCookie(w, &http.Cookie{Name: u.csrfCookieName(), Path: "/", Secure: u.secureCookies, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
 	http.Redirect(w, r, next, http.StatusSeeOther)

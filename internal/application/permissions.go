@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"grant/internal/accountstate"
 	"grant/internal/change"
 
 	"github.com/jackc/pgx/v5"
@@ -259,14 +260,7 @@ func authorizeAccountOf(ctx context.Context, db queryer, userID string) error {
 	if change.Actor(ctx) == "" {
 		return nil // the command line or Grant itself, authorized already
 	}
-	var administers bool
-	err := db.QueryRow(ctx, `SELECT EXISTS(
-			SELECT 1 FROM domain_owners owner JOIN domains domain ON domain.id=owner.domain_id AND domain.status='active'
-			WHERE owner.user_id=$1 AND owner.ended_at IS NULL)
-		OR EXISTS(
-			SELECT 1 FROM role_holders holder JOIN roles role ON role.id=holder.role_id AND role.status='active'
-			JOIN delegations delegation ON delegation.role_id=role.id AND delegation.ended_at IS NULL
-			WHERE holder.user_id=$1)`, userID).Scan(&administers)
+	administers, err := accountstate.Administers(ctx, db, userID)
 	if err != nil || !administers {
 		return err
 	}
@@ -276,6 +270,53 @@ func authorizeAccountOf(ctx context.Context, db queryer, userID string) error {
 		return err
 	}
 	return nil
+}
+
+// authorizeRecoveryOf is checked, after authorizeAccountOf, for changing a
+// person's email and making them a reset link. A group that turns
+// self-service password reset off for its members says a mailbox isn't
+// enough to choose their password; whoever could change the address or hand
+// out a link could choose it anyway. So for such people only root owners
+// may.
+func authorizeRecoveryOf(ctx context.Context, db queryer, userID string) error {
+	if change.Actor(ctx) == "" {
+		return nil // the command line or Grant itself, authorized already
+	}
+	blockers, err := accountstate.ResetBlockers(ctx, db, userID)
+	if err != nil || len(blockers) == 0 {
+		return err
+	}
+	if err := authorize(ctx, db, ActionAdministerSystem, RootScope()); IsKind(err, KindForbidden) {
+		return &AppError{Kind: KindForbidden, Message: "self-service password reset is off for this person, so only a root owner may change their email or make them a reset link"}
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
+// AccountRefusal says why the actor may not manage an account at all, "they
+// own a domain or hold a delegation", or is empty when they may, so pages
+// offer only what will work.
+func (s *Service) AccountRefusal(ctx context.Context, userID string) (string, error) {
+	err := authorizeAccountOf(ctx, s.pool, userID)
+	if IsKind(err, KindForbidden) {
+		return "they own a domain or hold a delegation", nil
+	}
+	return "", err
+}
+
+// RecoveryRefusal says why the actor may not change a person's email or
+// make them a reset link, such as "forgot password is off for them", or is
+// empty when they may, so pages offer only what will work.
+func (s *Service) RecoveryRefusal(ctx context.Context, userID string) (string, error) {
+	if refusal, err := s.AccountRefusal(ctx, userID); refusal != "" || err != nil {
+		return refusal, err
+	}
+	err := authorizeRecoveryOf(ctx, s.pool, userID)
+	if IsKind(err, KindForbidden) {
+		return "forgot password is off for them", nil
+	}
+	return "", err
 }
 
 // authorizeDelegatedRole is checked, after manage_members or approve_requests,
@@ -419,6 +460,9 @@ func (s *Service) CreateDelegation(ctx context.Context, cmd CreateDelegation) (D
 		if err := authorize(ctx, tx, ActionDelegate, Scope{DomainID: domain.ID}); err != nil {
 			return err
 		}
+		if err := requireConfirmed(ctx, tx); err != nil {
+			return err
+		}
 		if domain.ID != RootDomainID && slices.Contains(cmd.Actions, ActionManageUsers) {
 			return &AppError{Kind: KindValidation, Field: "actions", Message: "users don't belong to domains, so manage users can only be given in the root domain"}
 		}
@@ -428,6 +472,21 @@ func (s *Service) CreateDelegation(ctx context.Context, cmd CreateDelegation) (D
 		}
 		if err := requireActive(ctx, tx, "roles", "role", roleID); err != nil {
 			return err
+		}
+		// The role comes from the delegation's domain, like its targets, and
+		// isn't r_iam_user, which would give the rights to everyone.
+		var roleDomainID string
+		var builtin bool
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(domain_id,$2)::text,builtin FROM roles WHERE id=$1`, roleID, RootDomainID).Scan(&roleDomainID, &builtin); err != nil {
+			return databaseError(err, "role")
+		}
+		if builtin {
+			return &AppError{Kind: KindValidation, Field: "role", Message: cmd.Role + " is every user's role, so it can't carry a delegation"}
+		}
+		if inside, err := inSubtree(ctx, tx, domain.ID, roleDomainID); err != nil {
+			return err
+		} else if !inside {
+			return &AppError{Kind: KindValidation, Field: "role", Message: cmd.Role + " is outside domain " + displayPath(domain.Path)}
 		}
 		targetIDs := make([]string, len(cmd.Targets))
 		for index, target := range cmd.Targets {
@@ -478,6 +537,9 @@ func (s *Service) EndDelegation(ctx context.Context, id string) (bool, error) {
 			return err
 		}
 		if err := authorize(ctx, tx, ActionDelegate, Scope{DomainID: delegation.DomainID}); err != nil {
+			return err
+		}
+		if err := requireConfirmed(ctx, tx); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `UPDATE delegations SET ended_at=transaction_timestamp() WHERE id=$1 AND ended_at IS NULL`, id)
@@ -572,14 +634,14 @@ type CatalogChoice struct {
 	Name, Domain string
 }
 
-// DelegationChoices is what a delegation form in a domain offers: every
-// active role, those in the domain and below first, and the groups and roles
-// a delegation there may be limited to.
+// DelegationChoices are what a delegation in a domain may name: the groups
+// and roles of the domain and below, built-in ones left out. The role that
+// carries it is one of Roles too.
 type DelegationChoices struct {
-	RolesHere, RolesElsewhere []CatalogChoice
-	Groups, Roles             []CatalogChoice
+	Groups, Roles []CatalogChoice
 }
 
+// DelegationChoices lists them for the domain domainID.
 func (s *Service) DelegationChoices(ctx context.Context, domainID string) (DelegationChoices, error) {
 	var choices DelegationChoices
 	rows, err := s.pool.Query(ctx, `WITH RECURSIVE subtree(id) AS (
@@ -587,12 +649,11 @@ func (s *Service) DelegationChoices(ctx context.Context, domainID string) (Deleg
 			UNION ALL
 			SELECT child.id FROM domains child JOIN subtree parent ON child.parent_id=parent.id
 		)
-		SELECT 'role',role.name,domain.path,role.domain_id IN (SELECT id FROM subtree),role.builtin
-		FROM roles role JOIN domains domain ON domain.id=role.domain_id WHERE role.status='active'
+		SELECT 'role',role.name,domain.path FROM roles role JOIN domains domain ON domain.id=role.domain_id
+		WHERE role.status='active' AND NOT role.builtin AND role.domain_id IN (SELECT id FROM subtree)
 		UNION ALL
-		SELECT 'group',grp.name,domain.path,true,grp.builtin
-		FROM groups grp JOIN domains domain ON domain.id=grp.domain_id
-		WHERE grp.status='active' AND grp.domain_id IN (SELECT id FROM subtree)
+		SELECT 'group',grp.name,domain.path FROM groups grp JOIN domains domain ON domain.id=grp.domain_id
+		WHERE grp.status='active' AND NOT grp.builtin AND grp.domain_id IN (SELECT id FROM subtree)
 		ORDER BY 1,2`, domainID)
 	if err != nil {
 		return choices, err
@@ -601,20 +662,13 @@ func (s *Service) DelegationChoices(ctx context.Context, domainID string) (Deleg
 	for rows.Next() {
 		var kind string
 		var choice CatalogChoice
-		var inside, builtin bool
-		if err := rows.Scan(&kind, &choice.Name, &choice.Domain, &inside, &builtin); err != nil {
+		if err := rows.Scan(&kind, &choice.Name, &choice.Domain); err != nil {
 			return choices, err
 		}
-		switch {
-		case kind == "group" && !builtin:
+		if kind == "group" {
 			choices.Groups = append(choices.Groups, choice)
-		case kind == "role" && inside:
-			choices.RolesHere = append(choices.RolesHere, choice)
-			if !builtin {
-				choices.Roles = append(choices.Roles, choice)
-			}
-		case kind == "role":
-			choices.RolesElsewhere = append(choices.RolesElsewhere, choice)
+		} else {
+			choices.Roles = append(choices.Roles, choice)
 		}
 	}
 	return choices, rows.Err()

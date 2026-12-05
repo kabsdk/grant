@@ -3,9 +3,11 @@ package application
 import (
 	"context"
 	"encoding/json"
-	"net/mail"
+	"errors"
+	"strconv"
 
 	"grant/internal/accountstate"
+	"grant/internal/change"
 	"grant/internal/groups"
 	"grant/internal/identity"
 	"grant/internal/profile"
@@ -41,13 +43,37 @@ type CreateUser struct {
 type CreateGroup struct {
 	Name, Domain, DisplayName, Description string
 	// GIDNumber is allocated when zero.
-	GIDNumber                   int
+	GIDNumber int
+	// Requests is how people get it; nil leaves the defaults: requestable,
+	// one approval, and direct adds.
+	Requests                    *RequestSettings
 	IdempotencyKey, RequestHash string
 }
 
 type CreateRole struct {
 	Name, Domain, DisplayName, Description string
+	Requests                               *RequestSettings
 	IdempotencyKey, RequestHash            string
+}
+
+// RequestSettings say whether people may ask for a group or role, how many
+// approvals a request needs, whether owners may add members directly, and
+// the time limit, empty for none.
+type RequestSettings struct {
+	Requestable, DirectAdd bool
+	ApprovalsRequired      int
+	TimeLimit              string
+}
+
+// requestSettings are the settings a create stores.
+func requestSettings(given *RequestSettings) (RequestSettings, error) {
+	if given == nil {
+		return RequestSettings{Requestable: true, DirectAdd: true, ApprovalsRequired: 1}, nil
+	}
+	if err := validateTimeLimit(given.TimeLimit); err != nil {
+		return *given, err
+	}
+	return *given, validateSettings(given.ApprovalsRequired)
 }
 
 // UserPatch changes the given fields of a user found by ID, or by username
@@ -77,7 +103,10 @@ type GroupPatch struct {
 	// SelfServicePasswordReset turns Forgot password on or off for the
 	// group's members. Only root owners change it.
 	SelfServicePasswordReset *bool
-	ExpectedRevision         int64
+	// TimeLimit is one of TimeLimits, or empty for none. A shorter limit
+	// moves the end of longer direct memberships to the new limit.
+	TimeLimit        *string
+	ExpectedRevision int64
 }
 
 // RolePatch is GroupPatch for roles.
@@ -90,6 +119,7 @@ type RolePatch struct {
 	Requestable       *bool
 	ApprovalsRequired *int
 	DirectAdd         *bool
+	TimeLimit         *string
 	ExpectedRevision  int64
 }
 
@@ -103,19 +133,20 @@ func userTargets(u *identity.User) []any {
 
 const groupColumns = `grp.id::text,grp.name,(SELECT path FROM domains WHERE domains.id=grp.domain_id),grp.display_name,grp.description,
 	grp.status,grp.revision,grp.created_at,grp.updated_at,grp.gid_number,grp.requestable,grp.approvals_required,grp.direct_add,grp.builtin,grp.protected,
-	grp.self_service_password_reset`
+	grp.self_service_password_reset,COALESCE(grp.time_limit,'')`
 
 func groupTargets(g *groups.Group) []any {
 	return []any{&g.ID, &g.Name, &g.Domain, &g.DisplayName, &g.Description, &g.Status, &g.Revision, &g.CreatedAt, &g.UpdatedAt,
-		&g.GIDNumber, &g.Requestable, &g.ApprovalsRequired, &g.DirectAdd, &g.Builtin, &g.Protected, &g.SelfServicePasswordReset}
+		&g.GIDNumber, &g.Requestable, &g.ApprovalsRequired, &g.DirectAdd, &g.Builtin, &g.Protected, &g.SelfServicePasswordReset, &g.TimeLimit}
 }
 
 const roleColumns = `role.id::text,role.name,(SELECT path FROM domains WHERE domains.id=role.domain_id),role.display_name,role.description,
-	role.status,role.revision,role.created_at,role.updated_at,role.requestable,role.approvals_required,role.direct_add,role.builtin`
+	role.status,role.revision,role.created_at,role.updated_at,role.requestable,role.approvals_required,role.direct_add,role.builtin,
+	COALESCE(role.time_limit,'')`
 
 func roleTargets(r *roles.Role) []any {
 	return []any{&r.ID, &r.Name, &r.Domain, &r.DisplayName, &r.Description, &r.Status, &r.Revision, &r.CreatedAt, &r.UpdatedAt,
-		&r.Requestable, &r.ApprovalsRequired, &r.DirectAdd, &r.Builtin}
+		&r.Requestable, &r.ApprovalsRequired, &r.DirectAdd, &r.Builtin, &r.TimeLimit}
 }
 
 func normalizeCreateUser(cmd CreateUser) CreateUser {
@@ -189,8 +220,8 @@ func validateEmail(value string) error {
 	if value == "" {
 		return nil
 	}
-	if parsed, err := mail.ParseAddress(value); err != nil || parsed.Address != value {
-		return &AppError{Kind: KindValidation, Field: "email", Message: "email must be a valid address"}
+	if !profile.Email(value) {
+		return &AppError{Kind: KindValidation, Field: "email", Message: "email must be a plain address in ASCII letters, digits and symbols"}
 	}
 	return nil
 }
@@ -231,10 +262,15 @@ func (s *Service) insertUser(ctx context.Context, tx pgx.Tx, cmd CreateUser) (id
 	}
 	home, shell := cmd.HomeDirectory, cmd.LoginShell
 	if home == "" {
-		home = defaultHomeDirectory(cmd.Kind, cmd.Username)
+		home = s.posixDefaults.Home(cmd.Kind, cmd.Username)
 	}
 	if shell == "" {
-		shell = defaultLoginShell(cmd.Kind)
+		shell = s.posixDefaults.LoginShell(cmd.Kind)
+	}
+	if cmd.Kind == UserKindService {
+		if err := s.serviceShellAllowed(ctx, tx, shell); err != nil {
+			return user, err
+		}
 	}
 	err = tx.QueryRow(ctx, `INSERT INTO users (username,display_name,email,kind,surname,uid_number,home_directory,login_shell,domain_id)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING `+userColumns,
@@ -263,6 +299,9 @@ func emailFree(ctx context.Context, tx pgx.Tx, email, userID string) error {
 func (s *Service) CreateUser(ctx context.Context, cmd CreateUser) (identity.User, error) {
 	cmd = normalizeCreateUser(cmd)
 	if err := validateCreateUser(cmd); err != nil {
+		return identity.User{}, err
+	}
+	if err := s.usernameFree(cmd.Username); err != nil {
 		return identity.User{}, err
 	}
 	var user identity.User
@@ -329,9 +368,14 @@ func (s *Service) insertGroup(ctx context.Context, tx pgx.Tx, cmd CreateGroup) (
 	if err != nil {
 		return group, err
 	}
-	err = tx.QueryRow(ctx, `WITH grp AS (INSERT INTO groups (name,domain_id,display_name,description,gid_number)
-		VALUES ($1,$2,$3,$4,$5) RETURNING *) SELECT `+groupColumns+` FROM grp`,
-		cmd.Name, domain.ID, cmd.DisplayName, cmd.Description, gid).Scan(groupTargets(&group)...)
+	settings, err := requestSettings(cmd.Requests)
+	if err != nil {
+		return group, err
+	}
+	err = tx.QueryRow(ctx, `WITH grp AS (INSERT INTO groups (name,domain_id,display_name,description,gid_number,requestable,approvals_required,direct_add,time_limit)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,'')) RETURNING *) SELECT `+groupColumns+` FROM grp`,
+		cmd.Name, domain.ID, cmd.DisplayName, cmd.Description, gid, settings.Requestable, settings.ApprovalsRequired, settings.DirectAdd,
+		settings.TimeLimit).Scan(groupTargets(&group)...)
 	if err != nil {
 		return group, databaseError(err, "group "+cmd.Name)
 	}
@@ -393,9 +437,14 @@ func (s *Service) CreateRole(ctx context.Context, cmd CreateRole) (roles.Role, e
 		if err := authorize(ctx, tx, ActionManageCatalog, Scope{DomainID: domain.ID}); err != nil {
 			return err
 		}
-		err = tx.QueryRow(ctx, `WITH role AS (INSERT INTO roles (name,domain_id,display_name,description)
-			VALUES ($1,$2,$3,$4) RETURNING *) SELECT `+roleColumns+` FROM role`,
-			cmd.Name, domain.ID, cmd.DisplayName, cmd.Description).Scan(roleTargets(&role)...)
+		settings, err := requestSettings(cmd.Requests)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `WITH role AS (INSERT INTO roles (name,domain_id,display_name,description,requestable,approvals_required,direct_add,time_limit)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'')) RETURNING *) SELECT `+roleColumns+` FROM role`,
+			cmd.Name, domain.ID, cmd.DisplayName, cmd.Description, settings.Requestable, settings.ApprovalsRequired, settings.DirectAdd,
+			settings.TimeLimit).Scan(roleTargets(&role)...)
 		if err != nil {
 			return databaseError(err, "role "+cmd.Name)
 		}
@@ -415,6 +464,33 @@ func moveTo(ctx context.Context, tx pgx.Tx, action, path string) (string, error)
 		return "", err
 	}
 	return domain.ID, authorize(ctx, tx, action, Scope{DomainID: domain.ID})
+}
+
+// noteChange records a changed field in an update's history: its new value
+// under its name, the old one under previous_ and its name, and its name in
+// changed. Nothing secret goes through here; the private fields a person's
+// history keeps from those who don't manage them are in privateFields.
+func noteChange(data map[string]string, field, before, after string) {
+	if before == after {
+		return
+	}
+	if data["changed"] != "" {
+		data["changed"] += ","
+	}
+	data["changed"] += field
+	data[field], data["previous_"+field] = after, before
+}
+
+// noteSettings records the request settings a group or role changed.
+func noteSettings(data map[string]string, before, after settingsNote) {
+	noteChange(data, "requestable", strconv.FormatBool(before.requestable), strconv.FormatBool(after.requestable))
+	noteChange(data, "approvals_required", strconv.Itoa(before.approvals), strconv.Itoa(after.approvals))
+	noteChange(data, "direct_add", strconv.FormatBool(before.directAdd), strconv.FormatBool(after.directAdd))
+}
+
+type settingsNote struct {
+	requestable, directAdd bool
+	approvals              int
 }
 
 func statusEvent(kind, before, after string) string {
@@ -498,6 +574,15 @@ func (s *Service) PatchUser(ctx context.Context, cmd UserPatch) (identity.User, 
 		if out.Status == "retired" && next.Status == "retired" {
 			return &AppError{Kind: KindImmutable, Message: "a retired user is unchanged until it is restored"}
 		}
+		if out.Status == "retired" {
+			var pseudonymised bool
+			if err := tx.QueryRow(ctx, `SELECT pseudonymised_at IS NOT NULL FROM users WHERE id=$1`, out.ID).Scan(&pseudonymised); err != nil {
+				return err
+			}
+			if pseudonymised {
+				return &AppError{Kind: KindImmutable, Message: "this person's names were replaced with a pseudonym, so they can't be restored; create them again instead"}
+			}
+		}
 		// A name is checked when it changes. One saved under older, looser
 		// rules stays until someone edits it, so it never stops anyone from
 		// retiring the person or correcting their email; the management form
@@ -516,8 +601,18 @@ func (s *Service) PatchUser(ctx context.Context, cmd UserPatch) (identity.User, 
 		if out.Kind == UserKindService && next.Email != "" {
 			return &AppError{Kind: KindValidation, Field: "email", Message: "a service account cannot have an email address"}
 		}
+		// The previous address hears of the change if it was confirmed; an
+		// unconfirmed one may not be the person's.
+		previousConfirmed := false
 		if out.Kind == UserKindPerson && next.Email != out.Email {
 			if err := emailFree(ctx, tx, next.Email, out.ID); err != nil {
+				return err
+			}
+			if err := authorizeRecoveryOf(ctx, tx, out.ID); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT verified_email_version=email_version FROM account_security_state WHERE user_id=$1),false)`,
+				out.ID).Scan(&previousConfirmed); err != nil {
 				return err
 			}
 		}
@@ -531,6 +626,11 @@ func (s *Service) PatchUser(ctx context.Context, cmd UserPatch) (identity.User, 
 		}
 		if err := validateAbsolutePath("login_shell", next.LoginShell); err != nil {
 			return err
+		}
+		if out.Kind == UserKindService && next.LoginShell != out.LoginShell {
+			if err := s.serviceShellAllowed(ctx, tx, next.LoginShell); err != nil {
+				return err
+			}
 		}
 		if err := validLifecycle("user", next.Status); err != nil {
 			return err
@@ -570,10 +670,24 @@ func (s *Service) PatchUser(ctx context.Context, cmd UserPatch) (identity.User, 
 				return err
 			}
 		}
+		if previousConfirmed && s.accessNotices != nil {
+			if _, err := s.accessNotices.QueueEmailChangedNotice(ctx, tx, out.ID, out.Email, change.Actor(ctx)); err != nil {
+				var refused interface{ AccountCode() string }
+				if errors.As(err, &refused) {
+					return &AppError{Kind: KindUnavailable, Message: "the mail queue is full, so Grant can't tell the person's previous address about the change; try again later"}
+				}
+				return err
+			}
+		}
 		data := map[string]string{"user_id": out.ID}
 		if next.Domain != out.Domain {
 			data["moved_from"], data["moved_to"] = displayPath(out.Domain), displayPath(next.Domain)
 		}
+		noteChange(data, "display_name", out.DisplayName, next.DisplayName)
+		noteChange(data, "surname", out.Surname, next.Surname)
+		noteChange(data, "email", out.Email, next.Email)
+		noteChange(data, "home_directory", out.HomeDirectory, next.HomeDirectory)
+		noteChange(data, "login_shell", out.LoginShell, next.LoginShell)
 		event := statusEvent("user", out.Status, next.Status)
 		out = next
 		return s.record(ctx, tx, event, data)
@@ -611,6 +725,11 @@ func (s *Service) applyCatalogChange(ctx context.Context, tx pgx.Tx, change cata
 		if domainID, err = moveTo(ctx, tx, ActionManageCatalog, change.nextDomain); err != nil {
 			return "", err
 		}
+		if change.kind == "role" {
+			if err := roleStaysInItsDelegations(ctx, tx, change.id, domainID); err != nil {
+				return "", err
+			}
+		}
 	}
 	if change.nextStatus != change.status && change.nextStatus != "active" {
 		if err := s.cancelPendingAccessRequests(ctx, tx, change.kind, change.id); err != nil {
@@ -623,6 +742,34 @@ func (s *Service) applyCatalogChange(ctx context.Context, tx pgx.Tx, change cata
 		}
 	}
 	return domainID, nil
+}
+
+// roleStaysInItsDelegations refuses to move a role that carries a delegation
+// out of that delegation's domain, where CreateDelegation required it.
+func roleStaysInItsDelegations(ctx context.Context, tx pgx.Tx, roleID, domainID string) error {
+	rows, err := tx.Query(ctx, `SELECT DISTINCT delegation.domain_id::text,domain.path FROM delegations delegation
+		JOIN domains domain ON domain.id=delegation.domain_id WHERE delegation.role_id=$1 AND delegation.ended_at IS NULL`, roleID)
+	if err != nil {
+		return err
+	}
+	type held struct{ id, path string }
+	domains, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (held, error) {
+		var d held
+		return d, row.Scan(&d.id, &d.path)
+	})
+	if err != nil {
+		return err
+	}
+	for _, d := range domains {
+		inside, err := inSubtree(ctx, tx, d.id, domainID)
+		if err != nil {
+			return err
+		}
+		if !inside {
+			return &AppError{Kind: KindConflict, Field: "domain", Message: "this role carries a delegation in domain " + displayPath(d.path) + ", so it stays inside it; end the delegation first"}
+		}
+	}
+	return nil
 }
 
 func validateSettings(approvals int) error {
@@ -658,6 +805,9 @@ func (s *Service) PatchGroup(ctx context.Context, cmd GroupPatch) (groups.Group,
 		if cmd.SelfServicePasswordReset != nil {
 			next.SelfServicePasswordReset = *cmd.SelfServicePasswordReset
 		}
+		if cmd.TimeLimit != nil {
+			next.TimeLimit = *cmd.TimeLimit
+		}
 		if next == out {
 			return nil
 		}
@@ -673,6 +823,9 @@ func (s *Service) PatchGroup(ctx context.Context, cmd GroupPatch) (groups.Group,
 		if err := validateSettings(next.ApprovalsRequired); err != nil {
 			return err
 		}
+		if err := validateTimeLimit(next.TimeLimit); err != nil {
+			return err
+		}
 		domainID, err := s.applyCatalogChange(ctx, tx, catalogChange{kind: "group", table: "groups", id: out.ID, name: out.Name,
 			domain: out.Domain, status: out.Status, nextStatus: next.Status, builtin: out.Builtin, protected: out.Protected,
 			nextDomain: next.Domain})
@@ -686,9 +839,9 @@ func (s *Service) PatchGroup(ctx context.Context, cmd GroupPatch) (groups.Group,
 		}
 		err = tx.QueryRow(ctx, `WITH grp AS (UPDATE groups SET display_name=$1,description=$2,status=$3,
 			requestable=$4,approvals_required=$5,direct_add=$6,domain_id=COALESCE(NULLIF($7,'')::uuid,domain_id),
-			self_service_password_reset=$9,revision=revision+1,updated_at=transaction_timestamp() WHERE id=$8 RETURNING *)
+			self_service_password_reset=$9,time_limit=NULLIF($10,''),revision=revision+1,updated_at=transaction_timestamp() WHERE id=$8 RETURNING *)
 			SELECT `+groupColumns+` FROM grp`, next.DisplayName, next.Description, next.Status, next.Requestable,
-			next.ApprovalsRequired, next.DirectAdd, domainID, out.ID, next.SelfServicePasswordReset).Scan(groupTargets(&next)...)
+			next.ApprovalsRequired, next.DirectAdd, domainID, out.ID, next.SelfServicePasswordReset, next.TimeLimit).Scan(groupTargets(&next)...)
 		if err != nil {
 			return databaseError(err, "group")
 		}
@@ -696,9 +849,16 @@ func (s *Service) PatchGroup(ctx context.Context, cmd GroupPatch) (groups.Group,
 		if next.Domain != out.Domain {
 			data["moved_from"], data["moved_to"] = displayPath(out.Domain), displayPath(next.Domain)
 		}
+		noteChange(data, "display_name", out.DisplayName, next.DisplayName)
+		noteChange(data, "description", out.Description, next.Description)
+		noteSettings(data, settingsNote{out.Requestable, out.DirectAdd, out.ApprovalsRequired}, settingsNote{next.Requestable, next.DirectAdd, next.ApprovalsRequired})
 		event := statusEvent("group", out.Status, next.Status)
+		previous := out
 		out = next
 		if err := s.record(ctx, tx, event, data); err != nil {
+			return err
+		}
+		if err := s.changeTimeLimit(ctx, tx, "group", out.ID, previous.TimeLimit, next.TimeLimit); err != nil {
 			return err
 		}
 		if !resetChanged {
@@ -738,6 +898,9 @@ func (s *Service) PatchRole(ctx context.Context, cmd RolePatch) (roles.Role, err
 		next := out
 		applyStrings(&next.DisplayName, cmd.DisplayName, &next.Description, cmd.Description, &next.Status, cmd.Status, &next.Domain, cmd.Domain)
 		applySettings(&next.Requestable, cmd.Requestable, &next.ApprovalsRequired, cmd.ApprovalsRequired, &next.DirectAdd, cmd.DirectAdd)
+		if cmd.TimeLimit != nil {
+			next.TimeLimit = *cmd.TimeLimit
+		}
 		if next == out {
 			return nil
 		}
@@ -747,6 +910,9 @@ func (s *Service) PatchRole(ctx context.Context, cmd RolePatch) (roles.Role, err
 		if err := validateSettings(next.ApprovalsRequired); err != nil {
 			return err
 		}
+		if err := validateTimeLimit(next.TimeLimit); err != nil {
+			return err
+		}
 		domainID, err := s.applyCatalogChange(ctx, tx, catalogChange{kind: "role", table: "roles", id: out.ID, name: out.Name,
 			domain: out.Domain, status: out.Status, nextStatus: next.Status, builtin: out.Builtin, nextDomain: next.Domain})
 		if err != nil {
@@ -754,9 +920,9 @@ func (s *Service) PatchRole(ctx context.Context, cmd RolePatch) (roles.Role, err
 		}
 		err = tx.QueryRow(ctx, `WITH role AS (UPDATE roles SET display_name=$1,description=$2,status=$3,
 			requestable=$4,approvals_required=$5,direct_add=$6,domain_id=COALESCE(NULLIF($7,'')::uuid,domain_id),
-			revision=revision+1,updated_at=transaction_timestamp() WHERE id=$8 RETURNING *)
+			time_limit=NULLIF($9,''),revision=revision+1,updated_at=transaction_timestamp() WHERE id=$8 RETURNING *)
 			SELECT `+roleColumns+` FROM role`, next.DisplayName, next.Description, next.Status, next.Requestable,
-			next.ApprovalsRequired, next.DirectAdd, domainID, out.ID).Scan(roleTargets(&next)...)
+			next.ApprovalsRequired, next.DirectAdd, domainID, out.ID, next.TimeLimit).Scan(roleTargets(&next)...)
 		if err != nil {
 			return databaseError(err, "role")
 		}
@@ -764,9 +930,16 @@ func (s *Service) PatchRole(ctx context.Context, cmd RolePatch) (roles.Role, err
 		if next.Domain != out.Domain {
 			data["moved_from"], data["moved_to"] = displayPath(out.Domain), displayPath(next.Domain)
 		}
+		noteChange(data, "display_name", out.DisplayName, next.DisplayName)
+		noteChange(data, "description", out.Description, next.Description)
+		noteSettings(data, settingsNote{out.Requestable, out.DirectAdd, out.ApprovalsRequired}, settingsNote{next.Requestable, next.DirectAdd, next.ApprovalsRequired})
 		event := statusEvent("role", out.Status, next.Status)
+		previous := out
 		out = next
-		return s.record(ctx, tx, event, data)
+		if err := s.record(ctx, tx, event, data); err != nil {
+			return err
+		}
+		return s.changeTimeLimit(ctx, tx, "role", out.ID, previous.TimeLimit, next.TimeLimit)
 	})
 	return out, err
 }

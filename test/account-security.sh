@@ -17,7 +17,8 @@ account_test_postgres="$(docker run --pull=never --rm -d --name "grant-account-p
   -p 127.0.0.1::5432 postgres:18)"
 account_test_ldap="$(docker run --pull=never --rm -d --name "grant-account-ldap-$account_test_suffix" \
   -e LDAP_ROOT=dc=grant,dc=test -e LDAP_ADMIN_USERNAME=admin -e LDAP_ADMIN_PASSWORD=grant_ldap_test_only \
-  -e LDAP_ALLOW_ANON_BINDING=no -e LDAP_EXTRA_SCHEMAS=cosine,inetorgperson,grant \
+  -e LDAP_ALLOW_ANON_BINDING=no -e LDAP_EXTRA_SCHEMAS=cosine,inetorgperson,rfc2307bis,grant \
+  -v "$PWD/scripts/ldap/rfc2307bis.ldif:/opt/bitnami/openldap/etc/schema/rfc2307bis.ldif:ro" \
   -v "$PWD/test/fixtures/openldap/grant.ldif:/opt/bitnami/openldap/etc/schema/grant.ldif:ro" \
   -v "$PWD/test/fixtures/openldap/tree:/ldifs:ro" -p 127.0.0.1::1389 \
   ghcr.io/genesary/openldap:2.6.15-debian-13)"

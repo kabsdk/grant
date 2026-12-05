@@ -37,34 +37,36 @@ func TestArgon2idPasswordHash(t *testing.T) {
 }
 
 func TestBuiltinPasswordPolicy(t *testing.T) {
-	for _, password := range []string{"", "x", "sevenCh", "passwordpassword", strings.Repeat("x", MaximumBuiltinPasswordLength+1)} {
+	// 15 characters by default, and not on the common-password list people's
+	// passwords are checked against.
+	for _, password := range []string{"", "x", "fourteen chars", "passwordpassword", "Films+Pic+Galeries", strings.Repeat("x", MaximumBuiltinPasswordLength+1)} {
 		if err := ValidateBuiltinPassword(password); !IsKind(err, KindValidation) {
 			t.Fatalf("password %q: got %v", password, err)
 		}
 	}
-	for _, password := range []string{"eightChr", "a valid and memorable passphrase"} {
+	for _, password := range []string{"fifteen chars!!", "a valid and memorable passphrase"} {
 		if err := ValidateBuiltinPassword(password); err != nil {
 			t.Fatalf("password %q: %v", password, err)
 		}
 	}
-	strict, err := NewBuiltinPasswordPolicy(15, true)
+	strict, err := NewBuiltinPasswordPolicy(20, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := validateBuiltinPassword("short", strict); !IsKind(err, KindValidation) {
-		t.Fatalf("deployment minimum of 15 accepted a short password: %v", err)
+	if err := validateBuiltinPassword("fifteen chars!!", strict); !IsKind(err, KindValidation) {
+		t.Fatalf("deployment minimum of 20 accepted a 15-character password: %v", err)
 	}
 
-	permissive, err := NewBuiltinPasswordPolicy(1, false)
+	permissive, err := NewBuiltinPasswordPolicy(LowestBuiltinPasswordMinimumLength, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, password := range []string{"x", "passwordpassword"} {
+	for _, password := range []string{"eightChr", "passwordpassword"} {
 		if err := validateBuiltinPassword(password, permissive); err != nil {
 			t.Fatalf("deployment-permitted password %q: %v", password, err)
 		}
 	}
-	for _, minimum := range []int{0, MaximumBuiltinPasswordLength + 1} {
+	for _, minimum := range []int{0, 1, LowestBuiltinPasswordMinimumLength - 1, MaximumBuiltinPasswordLength + 1} {
 		if _, err := NewBuiltinPasswordPolicy(minimum, false); err == nil {
 			t.Fatalf("minimum length %d unexpectedly accepted", minimum)
 		}

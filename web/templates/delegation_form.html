@@ -1,30 +1,23 @@
+{{/* Letting a role's holders do some owner work in a domain. */}}
 {{define "delegation_form"}}{{template "head" .}}{{$d := .Data}}
-<h1>Delegate in <code>{{displayPath $d.Domain}}</code></h1>
-<p>Everyone with the role may do what you tick, here and in every domain below.</p>
-<form method="post" class="delegation-form">{{template "csrf" .}}<input type="hidden" name="idempotency_key" value="{{$d.IdempotencyKey}}">
-<label for="role">Role</label>
-<select id="role" name="role" required>
-<option value="">Choose a role…</option>
-{{with $d.Catalog.RolesHere}}<optgroup label="In {{displayPath $d.Domain}}">{{range .}}<option value="{{.Name}}" {{if eq $d.Role .Name}}selected{{end}}>{{.Name}}</option>{{end}}</optgroup>{{end}}
-{{with $d.Catalog.RolesElsewhere}}<optgroup label="Elsewhere">{{range .}}<option value="{{.Name}}" {{if eq $d.Role .Name}}selected{{end}}>{{.Name}} ({{displayPath .Domain}})</option>{{end}}</optgroup>{{end}}
-</select>
-<p class="muted-text">No fitting role? <a href="/roles/new?domain={{urlquery $d.Domain}}">Create one</a> first.</p>
+<div class="tb"><div class="tb-t"><h1>Delegate in {{displayPath $d.Domain}}</h1></div></div>
+<div class="panel pad"><p class="lead">Everyone with the role may do what you tick, here and in every domain below.</p>
+<form method="post" class="form delegation-form">{{template "csrf" .}}<input type="hidden" name="idempotency_key" value="{{$d.IdempotencyKey}}">
+<label class="l" for="role">Role</label><div><select id="role" name="role" required><option value="">Choose a role</option>
+{{range $d.Catalog.Roles}}<option value="{{.Name}}"{{if eq $d.Role .Name}} selected{{end}}>{{.Name}}{{if ne .Domain $d.Domain}} · {{displayPath .Domain}}{{end}}</option>{{end}}</select>
+<div class="hint">Roles from {{displayPath $d.Domain}} and the domains below. No fitting role? <a href="/roles/new?domain={{urlquery $d.Domain}}">Create one</a> first.</div></div>
 
-<fieldset><legend>Where</legend>
-<label class="check"><input type="radio" name="scope" value="domain" {{if ne $d.Scope "targets"}}checked{{end}}> Everything in <code>{{displayPath $d.Domain}}</code> and below</label>
-<label class="check"><input type="radio" name="scope" value="targets" {{if eq $d.Scope "targets"}}checked{{end}}> Only these groups and roles</label>
+<span class="l">Where</span><fieldset><label class="check"><input type="radio" name="scope" value="domain"{{if ne $d.Scope "targets"}} checked{{end}}> Everything in {{displayPath $d.Domain}} and below</label>
+<label class="check"><input type="radio" name="scope" value="targets"{{if eq $d.Scope "targets"}} checked{{end}}> Only these groups and roles</label>
 <div class="targets">{{if or $d.Catalog.Groups $d.Catalog.Roles}}
-{{range $d.Catalog.Groups}}{{$key := printf "group:%s" .Name}}<label class="check"><input type="checkbox" name="target" value="{{$key}}" {{if index $d.Targets $key}}checked{{end}}> <code>{{.Name}}</code>{{if ne .Domain $d.Domain}} <span class="muted-text">in {{.Domain}}</span>{{end}}</label>{{end}}
-{{range $d.Catalog.Roles}}{{$key := printf "role:%s" .Name}}<label class="check"><input type="checkbox" name="target" value="{{$key}}" {{if index $d.Targets $key}}checked{{end}}> <code>{{.Name}}</code>{{if ne .Domain $d.Domain}} <span class="muted-text">in {{.Domain}}</span>{{end}}</label>{{end}}
-{{else}}<p class="muted-text">There are no groups or roles here yet.</p>{{end}}</div>
-</fieldset>
+{{range $d.Catalog.Groups}}{{$key := printf "group:%s" .Name}}<label class="check"><input type="checkbox" name="target" value="{{$key}}"{{if index $d.Targets $key}} checked{{end}}> {{.Name}}{{if ne .Domain $d.Domain}} <span class="muted">· {{displayPath .Domain}}</span>{{end}}</label>{{end}}
+{{range $d.Catalog.Roles}}{{$key := printf "role:%s" .Name}}<label class="check"><input type="checkbox" name="target" value="{{$key}}"{{if index $d.Targets $key}} checked{{end}}> {{.Name}}{{if ne .Domain $d.Domain}} <span class="muted">· {{displayPath .Domain}}</span>{{end}}</label>{{end}}
+{{else}}<p class="hint">No groups or roles here yet.</p>{{end}}</div></fieldset>
 
-<fieldset><legend>May</legend>
-{{range $d.Choices}}{{if not .WholeDomain}}<label class="check"><input type="checkbox" name="actions" value="{{.Name}}" {{if index $d.Actions .Name}}checked{{end}}> {{.Description}}</label>{{end}}{{end}}
-<div class="whole-domain">{{range $d.Choices}}{{if .WholeDomain}}<label class="check"><input type="checkbox" name="actions" value="{{.Name}}" {{if index $d.Actions .Name}}checked{{end}}> {{.Description}}</label>{{end}}{{end}}</div>
-<p class="muted-text only-targets-note">For single groups and roles, "create and change" means changing those.</p>
-</fieldset>
+<span class="l">May</span><fieldset>{{range $d.Choices}}{{if not .WholeDomain}}<label class="check"><input type="checkbox" name="actions" value="{{.Name}}"{{if index $d.Actions .Name}} checked{{end}}> {{.Description}}</label>{{end}}{{end}}
+<div class="whole-domain">{{range $d.Choices}}{{if .WholeDomain}}<label class="check"><input type="checkbox" name="actions" value="{{.Name}}"{{if index $d.Actions .Name}} checked{{end}}> {{.Description}}</label>{{end}}{{end}}</div>
+<p class="hint only-targets-note">For single groups and roles, "create and change" means changing those.</p></fieldset>
 
-<label for="description">Why</label><input id="description" name="description" value="{{$d.Description}}" autocomplete="off">
-<div class="actions"><button type="submit">Delegate</button><a href="/domains/{{$d.DomainID}}">Cancel</a></div></form>
+<label class="l" for="description">Why</label><div><input id="description" name="description" value="{{$d.Description}}" autocomplete="off"><div class="hint">Optional. Shown with the delegation.</div></div>
+<span></span><div class="formacts"><button class="primary">Delegate</button><a class="button" href="/domains/{{$d.DomainID}}/delegations">Cancel</a></div></form></div>
 {{template "foot" .}}{{end}}

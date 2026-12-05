@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -20,13 +21,15 @@ type ldapExplorerData struct {
 }
 
 type ldapTreeNode struct {
-	PanelID    string
-	Label      string
-	DN         string
-	Kind       string
-	Managed    bool
-	Attributes []ldapExplorerAttribute
-	Children   []*ldapTreeNode
+	PanelID string
+	Label   string
+	DN      string
+	Kind    string
+	Managed bool
+	// GrantURL is the account or group in Grant that the entry is written from.
+	GrantURL, GrantName string
+	Attributes          []ldapExplorerAttribute
+	Children            []*ldapTreeNode
 }
 
 type ldapExplorerAttribute struct {
@@ -37,19 +40,19 @@ type ldapExplorerAttribute struct {
 func (u *UI) ldapExplorerPage(w http.ResponseWriter, r *http.Request) {
 	data := ldapExplorerData{Available: u.ldapExplorer != nil}
 	if u.ldapExplorer == nil {
-		u.render(w, r, http.StatusOK, "ldap_explorer", page{Title: "LDAP explorer", Data: data})
+		u.render(w, r, http.StatusOK, "ldap_explorer", page{Title: "Directory explorer", Data: data})
 		return
 	}
 	snapshot, err := u.ldapExplorer(r.Context())
 	if err != nil {
 		u.render(w, r, http.StatusBadGateway, "ldap_explorer", page{
-			Title: "LDAP explorer", Error: "Could not read LDAP: " + err.Error(), Data: data,
+			Title: "Directory explorer", Error: "Could not read LDAP: " + err.Error(), Data: data,
 		})
 		return
 	}
 	data.Snapshot = snapshot
 	data.Tree, data.Entries = buildLDAPTree(snapshot)
-	u.render(w, r, http.StatusOK, "ldap_explorer", page{Title: "LDAP explorer", Data: data})
+	u.render(w, r, http.StatusOK, "ldap_explorer", page{Title: "Directory explorer", Data: data})
 }
 
 func buildLDAPTree(snapshot ldapreconcile.ExplorerSnapshot) ([]*ldapTreeNode, []*ldapTreeNode) {
@@ -106,6 +109,9 @@ func buildLDAPTree(snapshot ldapreconcile.ExplorerSnapshot) ([]*ldapTreeNode, []
 		node := ensureDN(user.DN)
 		node.Kind = "person"
 		node.DN = user.DN
+		if user.Username != "" {
+			node.GrantURL, node.GrantName = "/users/"+url.PathEscape(user.Username), user.Username
+		}
 		node.Attributes = compactLDAPAttributes(
 			ldapExplorerAttribute{Name: usernameAttribute, Values: values(user.Username)},
 			ldapExplorerAttribute{Name: "cn", Values: values(user.CommonName)},
@@ -124,6 +130,9 @@ func buildLDAPTree(snapshot ldapreconcile.ExplorerSnapshot) ([]*ldapTreeNode, []
 		node.Kind = "group"
 		node.DN = group.DN
 		node.Managed = group.Managed
+		if group.Managed {
+			node.GrantURL, node.GrantName = "/groups/"+url.PathEscape(group.Name), group.Name
+		}
 		node.Attributes = compactLDAPAttributes(
 			ldapExplorerAttribute{Name: groupNameAttribute, Values: values(group.Name)},
 			ldapExplorerAttribute{Name: "gidNumber", Values: values(group.GIDNumber)},
@@ -154,9 +163,14 @@ func buildLDAPTree(snapshot ldapreconcile.ExplorerSnapshot) ([]*ldapTreeNode, []
 }
 
 func newLDAPTreeNode(label, dn string) *ldapTreeNode {
+	return &ldapTreeNode{PanelID: ldapPanelID(dn), Label: label, DN: dn, Kind: "container"}
+}
+
+// ldapPanelID names an entry's panel in the explorer, so other pages can
+// link to it as /operations/ldap/explorer#<id>.
+func ldapPanelID(dn string) string {
 	digest := sha256.Sum256([]byte(strings.ToLower(dn)))
-	panelID := fmt.Sprintf("ldap-node-%x-details", digest[:8])
-	return &ldapTreeNode{PanelID: panelID, Label: label, DN: dn, Kind: "container"}
+	return fmt.Sprintf("ldap-node-%x-details", digest[:8])
 }
 
 func attributeName(configured, fallback string) string {

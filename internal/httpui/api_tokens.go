@@ -39,6 +39,9 @@ type apiTokenShown struct {
 }
 
 func (u *UI) apiTokenNew(w http.ResponseWriter, r *http.Request) {
+	if !u.confirmedOr(w, r) {
+		return
+	}
 	inventory, err := u.app.ListAPITokens(r.Context(), r.PathValue("id"))
 	if err != nil {
 		u.appError(w, r, err, "/users")
@@ -116,6 +119,9 @@ func (u *UI) apiTokenCreate(w http.ResponseWriter, r *http.Request) {
 	issued, err := u.app.CreateAPIToken(r.Context(), application.CreateAPIToken{
 		UserID: inventory.UserID, Name: data.Name, Comment: data.Comment, Lifetime: lifetime,
 	})
+	if u.confirmFirst(w, r, err, "/users/"+inventory.UserID+"/tokens/new") {
+		return
+	}
 	if err != nil {
 		u.render(w, r, statusFor(err), "api_token_form", page{Title: "Create API token", Error: errorMessage(err), Data: data})
 		return
@@ -131,10 +137,10 @@ func (u *UI) apiTokenComment(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := r.PathValue("id")
 	if err := u.app.UpdateAPITokenComment(r.Context(), userID, r.PathValue("token"), r.PostForm.Get("comment")); err != nil {
-		u.appError(w, r, err, "/users/"+userID)
+		u.appError(w, r, err, "/users/"+userID+"/password")
 		return
 	}
-	http.Redirect(w, r, "/users/"+userID, http.StatusSeeOther)
+	u.done(w, r, "/users/"+userID+"/password", "Saved the comment.")
 }
 
 func (u *UI) apiTokenRevoke(w http.ResponseWriter, r *http.Request) {
@@ -143,8 +149,8 @@ func (u *UI) apiTokenRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := r.PathValue("id")
 	if _, err := u.app.RevokeAPIToken(r.Context(), userID, r.PathValue("token")); err != nil {
-		u.appError(w, r, err, "/users/"+userID)
+		u.appError(w, r, err, "/users/"+userID+"/password")
 		return
 	}
-	http.Redirect(w, r, "/users/"+userID, http.StatusSeeOther)
+	u.done(w, r, "/users/"+userID+"/password", "Revoked the token.")
 }

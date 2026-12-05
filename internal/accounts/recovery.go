@@ -14,6 +14,7 @@ import (
 	p "grant/internal/accountprotocol"
 	"grant/internal/accountstate"
 	"grant/internal/personpassword"
+	grantpostgres "grant/internal/postgres"
 )
 
 const RecoveryQueueLimit = 1000
@@ -22,7 +23,7 @@ const RecoveryQueueLimit = 1000
 // page says so, and no other link is sent while one works (liveRecovery).
 const recoveryLinkMinutes = 30
 
-var recoveryAccepted = fmt.Sprintf("If this account has a confirmed email address, we have sent a link to it. It works for %d minutes; requesting another reset before the previous link has expired sends nothing. If you have never set a password, ask whoever manages your account to send you one.", recoveryLinkMinutes)
+var recoveryAccepted = fmt.Sprintf("If this account has a confirmed email address, we have sent a link to it. It works for %d minutes; requesting another reset before the previous link has expired sends nothing. If you have never set a password, ask your administrator to send you one.", recoveryLinkMinutes)
 
 // RecoveryWorker uses reserved private capacity and issues no browser credentials.
 func (s *Service) RecoveryWorker(pool *pgxpool.Pool) *Service {
@@ -68,7 +69,8 @@ func (s *Service) RequestRecovery(ctx context.Context, pre p.Secret, request p.R
 	if !validRecoveryRequest(request) {
 		return nil, denied("invalid_request")
 	}
-	limited := false
+	var over bool
+	var until time.Time
 	err := s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// An address may ask five times in 15 minutes and is told when it
 		// is over that: the count is its own and is taken before any
@@ -76,13 +78,13 @@ func (s *Service) RequestRecovery(ctx context.Context, pre p.Secret, request p.R
 		// account. Its first three requests never count against the total
 		// for everyone, so others using that up cannot silence it; a request
 		// the total refuses is dropped without a word.
-		verdict, err := clientBudget(ctx, tx, "recovery", request.BrowserContext.ClientIP, 1000, 5, 3, 900)
+		verdict, ends, err := clientBudget(ctx, tx, "recovery", request.BrowserContext.ClientIP, 1000, 5, 3, 900)
 		if err != nil {
 			return err
 		}
 		if verdict == clientOverOwnLimit {
 			// Committed, not returned as an error, so the attempt is counted.
-			limited = true
+			over, until = true, ends
 			return nil
 		}
 		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('grant:recovery-intake:v1',0))`); err != nil {
@@ -114,9 +116,9 @@ func (s *Service) RequestRecovery(ctx context.Context, pre p.Secret, request p.R
 	if err != nil {
 		return nil, err
 	}
-	if limited {
+	if over {
 		log.Printf("selfservice: recovery rate limit reached for client %s", ipKey(request.BrowserContext.ClientIP))
-		return nil, denied("rate_limited")
+		return nil, limited(until)
 	}
 	return &p.RecoveryAccepted{Message: recoveryAccepted}, nil
 }
@@ -422,8 +424,9 @@ func (s *Service) RedeemRecoveryProof(ctx context.Context, pre p.Secret, request
 		}
 		var sessionID string
 		err = tx.QueryRow(ctx, `INSERT INTO account_sessions(token_hash,family,user_id,workflow_id,email_version,credential_version,recovery_version,lifecycle_version,sign_in_revision,idle_expires_at,absolute_expires_at)
- SELECT $1,'reset',$2,id,$4,$5,$6,$7,$8,LEAST(expires_at,clock_timestamp()+interval '10 minutes'),LEAST(expires_at,clock_timestamp()+interval '10 minutes')
- FROM account_workflows WHERE id=$3 RETURNING id::text,absolute_expires_at`, digest(string(issued)), uid, workflow, state.EmailVersion, state.CredentialVersion, state.RecoveryVersion, state.LifecycleVersion, state.SignInRevision).Scan(&sessionID, &expires)
+ SELECT $1,'reset',$2,id,$4,$5,$6,$7,$8,LEAST(expires_at,clock_timestamp()+make_interval(secs=>$9)),LEAST(expires_at,clock_timestamp()+make_interval(secs=>$9))
+ FROM account_workflows WHERE id=$3 RETURNING id::text,absolute_expires_at`, digest(string(issued)), uid, workflow, state.EmailVersion, state.CredentialVersion, state.RecoveryVersion, state.LifecycleVersion, state.SignInRevision,
+			accountstate.StepLifetime.Seconds()).Scan(&sessionID, &expires)
 		if err != nil {
 			return err
 		}
@@ -521,146 +524,10 @@ func (s *Service) limitedReset(ctx context.Context, tx pgx.Tx, token p.Secret) (
 	return a, workflow, state, err
 }
 
+// CompleteRecovery sets a new password from a reset link and emails the
+// person that it changed.
 func (s *Service) CompleteRecovery(ctx context.Context, token p.Secret, request p.PasswordCompletion) (*p.PasswordOperation, error) {
-	if !p.Valid(request) {
-		return nil, denied("invalid_request")
-	}
-	if s.password == nil || s.enrollmentDirectory == nil || s.mail == nil {
-		return nil, denied("mode_disabled")
-	}
-	if _, err := s.Context(ctx, token, []p.Family{p.ResetFamily}); err != nil {
-		return nil, err
-	}
-	if err := s.browser(token, p.ResetFamily, request.BrowserContext); err != nil {
-		return nil, err
-	}
-	work, cancel := context.WithTimeout(ctx, accountstate.OperationBudget)
-	defer cancel()
-	deadline, _ := work.Deadline()
-	uid, err := accountstate.SessionUser(work, s.pool, digest(string(token)), "reset")
-	if err != nil {
-		return nil, denied("authentication_required")
-	}
-	lease, err := accountstate.AcquirePassword(work, s.pool, uid)
-	if err != nil {
-		return nil, denied("temporarily_unavailable")
-	}
-	defer lease.Close()
-	if err = lease.Transact(work, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id=$1 FOR UPDATE`, uid); err != nil {
-			return err
-		}
-		if _, err := accountstate.Read(ctx, tx, uid, true); err != nil {
-			return err
-		}
-		n, err := accountstate.FinishStale(ctx, tx, uid)
-		if err != nil || n == 0 {
-			return err
-		}
-		return s.event(ctx, tx, "person_password.unconfirmed", uid, "", nil)
-	}); err != nil {
-		return nil, safeError(err)
-	}
-	var before accountstate.State
-	var policy personpassword.Policy
-	var username, email string
-	err = lease.Transact(work, func(ctx context.Context, tx pgx.Tx) error {
-		_, _, before, err = s.limitedReset(ctx, tx, token)
-		if err != nil {
-			return err
-		}
-		policy, err = personpassword.Read(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if int64(request.ExpectedPolicyRevision) != policy.Revision {
-			return denied("state_changed")
-		}
-		if err := personpassword.Validate(string(request.NewPassword), string(request.Confirmation), policy); err != nil {
-			return passwordInputError(err)
-		}
-		if !policy.Ready() {
-			return denied("temporarily_unavailable")
-		}
-		return tx.QueryRow(ctx, `SELECT username,email FROM users WHERE id=$1`, uid).Scan(&username, &email)
-	})
-	if err != nil {
-		return nil, safeError(err)
-	}
-	check, stop := context.WithTimeout(work, 5*time.Second)
-	err = s.enrollmentDirectory.CheckEnrollmentTarget(check, username, policy)
-	if err == nil {
-		err = check.Err()
-	}
-	stop()
-	if err != nil {
-		return nil, denied("temporarily_unavailable")
-	}
-	var op accountstate.PasswordOperation
-	var owner actor
-	var workflow string
-	var ready bool
-	err = lease.Transact(work, func(ctx context.Context, tx pgx.Tx) error {
-		var after accountstate.State
-		owner, workflow, after, err = s.limitedReset(ctx, tx, token)
-		if err != nil {
-			return err
-		}
-		if !sameRecoverySecurity(before, after) {
-			return denied("state_changed")
-		}
-		current, err := personpassword.Read(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if current.Revision != policy.Revision || !current.Ready() {
-			return denied("state_changed")
-		}
-		if _, err = tx.Exec(ctx, `UPDATE account_workflows SET state='completed',ended_at=clock_timestamp() WHERE id=$1`, workflow); err != nil {
-			return err
-		}
-		op, err = accountstate.Claim(ctx, tx, uid, "recovery", policy.Revision, deadline)
-		if errors.Is(err, accountstate.ErrOperationInProgress) {
-			return denied("operation_in_progress")
-		}
-		if err != nil {
-			return err
-		}
-		if err = s.event(ctx, tx, "person_password.claimed", uid, "", map[string]string{"operation_id": op.ID, "source": "recovery", "reset_session_id": owner.sessionID}); err != nil {
-			return err
-		}
-		ready = true
-		return nil
-	})
-	if err != nil && !ready {
-		return nil, safeError(err)
-	}
-	outcome := accountstate.Uncertain
-	if err == nil {
-		outcome = accountstate.RunClaimed(ctx, lease, op, func(ctx context.Context) (accountstate.WriteOutcome, error) {
-			// Recovery proof replaces the previous-password check; bytes stay transient.
-			return s.password.WritePassword(ctx, username, "", string(request.NewPassword), policy)
-		}, func(ctx context.Context, tx pgx.Tx, outcome accountstate.WriteOutcome) error {
-			if err := s.event(ctx, tx, "person_password."+string(outcome), uid, "", map[string]string{"operation_id": op.ID, "source": "recovery", "reset_session_id": owner.sessionID}); err != nil {
-				return err
-			}
-			if outcome == accountstate.Succeeded {
-				return s.mail.Enqueue(ctx, tx, accountmail.Binding{ID: string(p.CorrelationID()), UserID: uid, WorkflowID: workflow, Purpose: "recovery_completed", ExpiresAt: time.Now().Add(24 * time.Hour)}, email, "")
-			}
-			return nil
-		})
-	}
-	if outcome == accountstate.Rejected || outcome == accountstate.NotSent {
-		id := p.ID(op.ID)
-		category := "password_policy_rejected"
-		if outcome == accountstate.NotSent {
-			category = "temporarily_unavailable"
-		}
-		return nil, &Error{Code: category, OperationID: &id}
-	}
-	result := passwordResult(op, outcome)
-	result.Source = "recovery"
-	return result, nil
+	return s.completeFromLink(ctx, token, request, recoveryCompletion)
 }
 
 // RunRecovery has a separately reserved pool and one worker per core. Durable
@@ -668,11 +535,15 @@ func (s *Service) CompleteRecovery(ctx context.Context, token p.Secret, request 
 func (s *Service) RunRecovery(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	schema := grantpostgres.SchemaGate("selfservice recovery worker", s.pool)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if !schema.Open(ctx) {
+				continue
+			}
 			s.ProcessRecoveryStep(ctx)
 			s.pool.Exec(ctx, `UPDATE account_recovery_intake SET state='expired',username=NULL,lease_id=NULL,lease_until=NULL WHERE username IS NOT NULL AND expires_at<=clock_timestamp()`)
 			s.pool.Exec(ctx, `DELETE FROM account_recovery_intake WHERE id IN (SELECT id FROM account_recovery_intake WHERE username IS NULL AND created_at<clock_timestamp()-interval '1 day' LIMIT 100)`)

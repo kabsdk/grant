@@ -59,6 +59,53 @@ type ShownServicePassword struct {
 	CreatedAt time.Time
 }
 
+// ServicePasswordActs are, from a service account's history, who last made
+// its password and who last saw it, with when. A name is empty when nobody
+// signed in did it.
+type ServicePasswordActs struct {
+	ChangedAt *time.Time
+	ChangedBy string
+	ShownAt   *time.Time
+	ShownTo   string
+}
+
+// ServicePasswordHistory reads ServicePasswordActs, for those who may read
+// the account's history.
+func (s *Service) ServicePasswordHistory(ctx context.Context, userID string) (ServicePasswordActs, error) {
+	var out ServicePasswordActs
+	if !historyCursor.MatchString(userID) {
+		return out, &AppError{Kind: KindNotFound, Message: "user was not found"}
+	}
+	if err := s.authorizeHistory(ctx, "user", userID); err != nil {
+		return out, err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT ON (event.event_type) event.event_type,event.occurred_at,COALESCE(actor.username,'')
+		FROM audit_event_entities entity JOIN audit_events event ON event.id=entity.audit_event_id
+		LEFT JOIN users actor ON actor.id=event.actor_user_id
+		WHERE entity.entity_type='user' AND entity.entity_id=$1 AND event.event_type IN ('service_password.changed','service_password.shown')
+		ORDER BY event.event_type,event.id DESC`, userID)
+	if err != nil {
+		return out, databaseError(err, "history")
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var eventType, actor string
+		var at time.Time
+		if err := rows.Scan(&eventType, &at, &actor); err != nil {
+			return out, databaseError(err, "history")
+		}
+		if eventType == "service_password.changed" {
+			out.ChangedAt, out.ChangedBy = &at, actor
+		} else {
+			out.ShownAt, out.ShownTo = &at, actor
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return out, databaseError(err, "history")
+	}
+	return out, nil
+}
+
 // generateServicePassword returns 256 random bits in unpadded base64url: 43
 // characters that are safe in configuration files and URLs.
 func generateServicePassword() ([]byte, error) {
@@ -228,6 +275,9 @@ func (s *Service) ShowServicePassword(ctx context.Context, username string) (Sho
 	err := s.transact(ctx, func(tx pgx.Tx) error {
 		account, err := lockServiceAccount(ctx, tx, username)
 		if err != nil {
+			return err
+		}
+		if err := requireConfirmed(ctx, tx); err != nil {
 			return err
 		}
 		current, pending, err := keptPasswords(ctx, tx, account.id, false)

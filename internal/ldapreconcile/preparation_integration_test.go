@@ -96,6 +96,28 @@ func TestPreparedDirectoryAndAccountLock389DS(t *testing.T) {
 	if report, err := prepare(false); err != nil || strings.Contains(report, "Create ") || strings.Contains(report, "Modify ") {
 		t.Fatalf("repeat setup: %v %v", report, err)
 	}
+	// Grant's own searches return every person and group.
+	if entry, err := personEntry(root, c.BindDN, []string{"nsSizeLimit", "nsLookThroughLimit", "nsPagedSizeLimit", "nsPagedLookThroughLimit"}); err != nil ||
+		len(entry.Attributes) != 4 || slices.ContainsFunc(entry.Attributes, func(a *ldap.EntryAttribute) bool { return !slices.Equal(a.Values, []string{"-1"}) }) {
+		t.Fatalf("Grant's search limits: %+v %v", entry, err)
+	}
+	// A rule that lets anyone read is reported and left alone.
+	open := `(targetattr="cn || mail")(version 3.0; acl "Synthetic anyone read"; allow (read, search) userdn="ldap:///anyone";)`
+	openRule := func(change func(*ldap.ModifyRequest)) {
+		t.Helper()
+		request := ldap.NewModifyRequest(c.UsersBaseDN, nil)
+		change(request)
+		if err := root.Modify(request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	openRule(func(r *ldap.ModifyRequest) { r.Add("aci", []string{open}) })
+	report, err = prepare(false)
+	if err != nil || !strings.Contains(report, `Note: Any client, signed in or not, can read below `+c.UsersBaseDN+` through the rule "Synthetic anyone read".`) ||
+		strings.Contains(report, "Modify ") {
+		t.Fatalf("an open rule was not reported, or changed: %v %v", report, err)
+	}
+	openRule(func(r *ldap.ModifyRequest) { r.Delete("aci", []string{open}) })
 	validPassword := c.BindPassword
 	c.BindPassword = "A different password that preparation must never apply 83!"
 	if report, err := prepare(true); err == nil || strings.Contains(report, c.BindPassword) {
@@ -107,6 +129,10 @@ func TestPreparedDirectoryAndAccountLock389DS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer directory.Close()
+	// 389 DS makes posixGroup AUXILIARY, so Grant's classes fit as shipped.
+	if err := checkSchema(ctx, directory); err != nil {
+		t.Fatal("schema:", err)
+	}
 	reader := person("setup-reader", 55002)
 	reader.Kind = "service"
 	alice := person("setup-alice", 55001)
@@ -336,11 +362,6 @@ func TestPreparedDirectoryAndAccountLock389DS(t *testing.T) {
 	}
 	readerSees("after replacing the earlier rule")
 	desired.Users[0].Status = "disabled"
-	c.MaxRemovalsPerRun = 0
-	if result, err := Reconcile(ctx, c, desired, directory, false); err != nil || len(result.Errors) != 1 || result.UsersUpdated != 0 || !bind() {
-		t.Fatal("removal limit did not protect account locks", result.Errors, err)
-	}
-	c.MaxRemovalsPerRun = 50
 	if result, err := Reconcile(ctx, c, desired, directory, false); err != nil || len(result.Errors) != 0 || bind() {
 		t.Fatal("disabled account still binds", result.Errors, err)
 	}

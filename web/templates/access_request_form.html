@@ -1,7 +1,10 @@
-{{define "access_request_form"}}{{template "head" .}}<h1>Request access</h1><p>Anyone may request a group or role, for themselves or for someone else. The owners of its domain, or the domains above, approve.</p>
-<form method="post">{{template "csrf" .}}<input type="hidden" name="idempotency_key" value="{{.Data.IdempotencyKey}}">
-<label for="subject">For</label><input id="subject" name="subject" value="{{.Data.Subject}}" required autocomplete="off">
-<label for="target_type">Kind</label><select id="target_type" name="target_type"><option value="role" {{if eq .Data.TargetType "role"}}selected{{end}}>Role</option><option value="group" {{if eq .Data.TargetType "group"}}selected{{end}}>Group</option></select>
-<label for="target_name">Name</label><input id="target_name" name="target_name" value="{{.Data.TargetName}}" placeholder="r_kubernetes_operator" required autocomplete="off">
-<label for="reason">Reason</label><textarea id="reason" name="reason">{{.Data.Reason}}</textarea>
-<div class="actions"><button type="submit">Submit request</button><a href="/requests">Cancel</a></div></form>{{template "foot" .}}{{end}}
+{{/* Asking for a group or role, for oneself or someone else. */}}
+{{define "access_request_form"}}{{template "head" .}}{{$d := .Data}}
+<div class="tb"><div class="tb-t"><h1>Request access</h1></div></div>
+<div class="panel pad"><form class="form" method="post" action="/requests/new">{{template "csrf" .}}<input type="hidden" name="idempotency_key" value="{{$d.IdempotencyKey}}">
+<label class="l" for="subject">For</label><div><input type="text" id="subject" name="subject" value="{{$d.Subject}}" data-suggest="user" placeholder="Username" required autocomplete="off"><div class="hint">Yourself or someone else.</div></div>
+<label class="l" for="target">Group or role</label><div><input type="text" id="target" name="target" value="{{$d.Target}}" data-suggest="requestable" placeholder="r_jenkins_operator" required autocomplete="off"{{if not $d.Target}} autofocus{{end}}><div class="hint">Its domain's owners, or whoever they let, decide.</div></div>
+<label class="l" for="duration">How long</label><div><select id="duration" name="duration">{{range $d.Durations}}<option value="{{.Value}}"{{if eq .Value $d.Duration}} selected{{end}}>{{.Label}}</option>{{end}}</select><div class="hint">{{if $d.Limit}}{{limitLabel $d.Limit}} at most for {{$d.Target}}. {{end}}Counted from approval; approvers may shorten it.</div></div>
+<label class="l" for="reason">Reason</label><div><textarea id="reason" name="reason" rows="3" maxlength="500">{{$d.Reason}}</textarea><div class="hint">Optional. The approvers read it.</div></div>
+<span></span><div class="formacts"><button class="primary">Send request</button><a class="button" href="/requests">Cancel</a></div></form></div>
+{{template "foot" .}}{{end}}

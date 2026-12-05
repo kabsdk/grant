@@ -1,0 +1,38 @@
+{{/* The top of an item page: the way back, the name, the status, Edit and More, and the tabs. Takes H, the
+   itemHead, and CSRF. */}}
+{{define "itemhead"}}{{$h := .H}}{{$csrf := .CSRF}}<div class="sh-top"><a class="back" href="{{$h.BackURL}}">{{icon "back"}}{{$h.BackLabel}}</a><span class="kind">{{$h.Kind}}</span></div>
+<div class="sh-head"><div class="sh-t"><h1 data-recent data-main="{{$h.Title}}" data-sub="{{$h.Name}}" data-kind="{{$h.Kind}}">{{$h.Title}}</h1><div class="idline"><code>{{$h.Name}}</code>{{if $h.Builtin}}{{template "builtin"}}{{end}}{{with $h.Status}}{{template "status" .}}{{end}}{{range $h.Badges}}<span class="pill{{with .Class}} {{.}}{{end}}">{{.Text}}</span>{{end}}</div></div>
+{{template "itemacts" .}}</div>
+{{if $h.Tabs}}<nav class="tabs" aria-label="{{$h.Title}}">{{range $h.Tabs}}<a href="{{.URL}}"{{if .On}} aria-current="page"{{end}}>{{.Label}}{{with .Count}}<span class="c">{{.}}</span>{{end}}</a>{{end}}</nav>{{end}}{{end}}
+
+{{/* A section of an item: a heading, a count and actions on its right. */}}
+{{define "ssh"}}<div class="ss-h"><h2>{{.}}</h2></div>{{end}}
+
+{{/* An item's whole history, a page at a time. */}}
+{{define "historytab"}}{{if .Events}}<table class="fixed hist">{{template "histhead"}}<tbody>
+{{template "histrows" .Events}}</tbody></table>{{if .NextURL}}<div class="pager"><a class="button small" href="{{.NextURL}}">Older{{icon "chev"}}</a></div>{{end}}{{else}}<p class="empty">Nothing recorded yet.</p>{{end}}{{with .ActivityURL}}<p class="note"><a href="{{.}}">Open in Activity</a></p>{{end}}{{end}}
+{{define "histhead"}}<thead><tr><th style="width:170px">When</th><th>Change</th><th style="width:180px">By</th></tr></thead>{{end}}
+{{/* History rows, newest first: when, what changed with its details folded, and who did it. */}}
+{{define "histrows"}}{{range .}}<tr><td class="when"><time datetime="{{.OccurredAt.Format "2006-01-02T15:04:05Z07:00"}}" title="{{stampSeconds .OccurredAt}}">{{stamp .OccurredAt}}</time></td>
+<td><details class="ev"><summary>{{summary .}}</summary><dl class="facts"><dt>Event</dt><dd><code>{{.EventType}}</code> · {{.Outcome}}</dd><dt>Source</dt><dd>{{.Source}}</dd>{{if .Entities}}<dt>Involves</dt><dd><span class="inl">{{range .Entities}}{{if .URL}}<a class="nm" href="{{.URL}}">{{.Name}}</a>{{else}}<code>{{.Name}}</code>{{end}}<span class="muted">{{.Type}} · {{.Involvement}}</span>{{end}}</span></dd>{{end}}{{range $key, $value := .Details}}<dt>{{$key}}</dt><dd><code>{{$value}}</code></dd>{{end}}<dt>ID</dt><dd><code>{{.UID}}</code></dd></dl></details></td>
+<td class="cut">{{if .Actor}}<a class="nm" href="/users/{{.Actor.Username}}">{{.Actor.Username}}</a>{{else}}<span class="muted">Grant</span>{{end}}{{if .Via}}<div class="meta">{{.Via}}</div>{{end}}{{if .IssuedBy}}<div class="meta">Token of {{.IssuedBy.Username}}</div>{{end}}</td></tr>
+{{end}}{{end}}
+
+{{/* A tree of what gives what. Takes Rows (giveNodes), Head (the first column's heading), CSRF, and
+   RemoveRole and RemoveGroup: addresses with a %s for the name that a root row's Remove posts to, empty for none.
+   With Ends, the roots show when they end; EndURL, with %s for role or group and then the name, changes that, and
+   Label is whose access it is. */}}
+{{define "givetree"}}{{$rm := or .RemoveRole .RemoveGroup}}{{$ends := .Ends}}<table class="fixed tree"><thead><tr><th style="width:40%">{{.Head}}</th><th>Display name</th>{{if $ends}}<th style="width:120px">Ends</th>{{end}}{{if $rm}}<th class="act" style="width:96px"></th>{{end}}</tr></thead><tbody>
+{{range .Rows}}{{$href := printf "/%s/%s" (or (and .Role "roles") "groups") .Name}}<tr class="link{{if .Folded}} folded{{end}}"{{if .Parent}} data-p="{{.Parent}}"{{end}} data-href="{{$href}}"><td class="tc" style="--d:{{.Depth}}"><span class="tcell"><span class="ind"></span>{{if .Kids}}<button type="button" class="twist" data-k="{{.Key}}" aria-expanded="{{.Open}}" aria-label="Show or hide what {{.Name}} gives">{{icon "chev"}}</button>{{else}}<span class="twist leaf"></span>{{end}}<span class="tn"><a class="nm" href="{{$href}}">{{wbr .Name}}</a>{{if .Role}}<span class="kw">Role</span>{{end}}{{if .Kids}}<span class="kids">{{.Kids}}</span>{{end}}{{template "pill" .Entry.Status}}</span></span></td><td class="dsp">{{.Entry.DisplayName}}</td>
+{{if $ends}}<td{{if and (not .Depth) $.EndURL (ne .Name "r_iam_user")}} class="ec"{{end}}>{{if not .Depth}}{{if eq .Name "r_iam_user"}}<span class="muted">—</span>{{else if $.EndURL}}{{template "endlink" (dict "URL" (printf $.EndURL (or (and .Role "role") "group") .Name) "End" .EndsOn "Label" $.Label)}}{{else}}{{template "ends" .EndsOn}}{{end}}{{end}}</td>{{end}}
+{{if $rm}}<td class="act">{{$fmt := or (and .Role $.RemoveRole) (and (not .Role) $.RemoveGroup)}}{{if and (not .Depth) $fmt (ne .Name "r_iam_user")}}<form method="post" action="{{printf $fmt .Name}}"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="rowact" data-confirm="Remove {{.Name}}?">Remove</button></form>{{end}}</td>{{end}}</tr>
+{{else}}<tr><td colspan="4" class="muted">None.</td></tr>{{end}}</tbody></table>{{end}}
+
+{{/* How an account has a group, from an AccessPath, whose path starts with the account: Directly, or
+   Through the roles and groups that lead to it. */}}
+{{define "how"}}{{$p := .Path}}{{$t := .PathTypes}}{{if le (len $p) 2}}Directly{{else}}<span class="how"><span class="muted">Through</span><span class="chain">{{range $i, $n := $p}}{{if and $i (lt $i (add (len $p) -1))}}{{if gt $i 1}}<span class="sep">›</span>{{end}}<a class="nm" href="/{{if eq (index $t $i) "role"}}roles{{else}}groups{{end}}/{{$n}}">{{$n}}</a>{{end}}{{end}}</span></span>{{end}}{{end}}
+
+{{/* An item's Edit button and More menu. */}}
+{{define "itemacts"}}{{$h := .H}}{{$csrf := .CSRF}}<div class="sh-acts">{{if $h.EditURL}}<a class="button primary" href="{{$h.EditURL}}">Edit</a>{{end}}{{if and (eq (len $h.More) 1) (not (index $h.More 0).Post)}}{{with index $h.More 0}}<a class="button" href="{{.URL}}">{{icon .Icon}}{{.Label}}</a>{{end}}{{else if $h.More}}<details class="menu"><summary class="button">More{{icon "down" "caret"}}</summary><div class="menu-list right">
+{{range $h.More}}{{if .Line}}<hr>{{end}}{{if .Post}}<form method="post" action="{{.URL}}"><input type="hidden" name="csrf_token" value="{{$csrf}}">{{range $k, $v := .Fields}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}<button class="mi{{if .Danger}} danger{{end}}"{{with .Confirm}} data-confirm="{{.}}"{{end}}>{{icon .Icon}}{{.Label}}</button></form>{{else}}<a class="mi{{if .Danger}} danger{{end}}" href="{{.URL}}">{{icon .Icon}}{{.Label}}</a>{{end}}
+{{end}}</div></details>{{end}}</div>{{end}}

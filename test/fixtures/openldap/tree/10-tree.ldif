@@ -16,3 +16,17 @@ ou: system
 dn: ou=groups,dc=grant,dc=test
 objectClass: organizationalUnit
 ou: groups
+
+# Account locks take effect only under a policy with pwdLockout; with
+# pwdMaxFailure 0, wrong passwords lock nobody.
+dn: ou=policies,dc=grant,dc=test
+objectClass: organizationalUnit
+ou: policies
+
+dn: cn=default,ou=policies,dc=grant,dc=test
+objectClass: organizationalRole
+objectClass: pwdPolicy
+cn: default
+pwdAttribute: userPassword
+pwdLockout: TRUE
+pwdMaxFailure: 0

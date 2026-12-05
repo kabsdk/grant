@@ -172,7 +172,7 @@ func TestDelegationsGiveSomeActions(t *testing.T) {
 // as a signed-in user who owns nothing and holds no delegation.
 func TestEveryChangeNeedsAPermission(t *testing.T) {
 	f := setup(t)
-	nobodyID := f.user("nobody")
+	nobodyID := f.user("no_rights")
 	userID := f.user("someone")
 	group, other := f.group("g_target"), f.group("g_other")
 	role := f.role("r_target")
@@ -234,7 +234,7 @@ func TestEveryChangeNeedsAPermission(t *testing.T) {
 			return err
 		},
 		"add an owner": func() error {
-			_, err := f.app.AddDomainOwner(nobody, "apps", "nobody")
+			_, err := f.app.AddDomainOwner(nobody, "apps", "no_rights")
 			return err
 		},
 		"delegate": func() error {

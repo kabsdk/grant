@@ -76,44 +76,130 @@ func relationshipEntityRefs(event RelationshipEvent) []auditEntityRef {
 }
 
 func genericEntityRefs(ctx context.Context, tx pgx.Tx, event GenericEvent) ([]auditEntityRef, error) {
-	switch event.Kind() {
-	case "domain.created", "domain.retired", "domain.restored":
-		return []auditEntityRef{{"domain", event.Data["domain_id"], "domain"}}, nil
-	case "domain_owner.added", "domain_owner.removed":
-		return []auditEntityRef{{"domain", event.Data["domain_id"], "domain"}, {"user", event.Data["user_id"], "owner"}}, nil
-	case "delegation.created", "delegation.ended":
-		return []auditEntityRef{{"delegation", event.Data["delegation_id"], "delegation"},
-			{"role", event.Data["role_id"], "role"}, {"domain", event.Data["domain_id"], "domain"}}, nil
-	case "bootstrap.confirmed":
-		return []auditEntityRef{{"user", event.Data["user_id"], "user"}}, nil
-	case "service.created", "service.updated", "service.disabled", "service.enabled":
-		return []auditEntityRef{{"service", event.Data["service_id"], "service"}}, nil
-	case "service.role_added", "service.role_removed":
-		return []auditEntityRef{{"service", event.Data["service_id"], "service"}, {"role", event.Data["role_id"], "role"}}, nil
-	case "api_token.issued", "api_token.comment_changed", "api_token.revoked", "directory_password.set", "web_session.created", "web_session.revoked",
-		"account_session.created", "account_session.revoked", "account_session.rotated", "account_profile.updated",
-		"account_email.verification_requested", "account_email.verified", "account_email.verification_cancelled",
-		"account_email.change_requested", "account_email.change_resent", "account_email.change_cancelled",
-		"account_email.new_mailbox_confirmed", "account_email.previous_address_confirmed", "account_email.change_activated",
-		"oidc_identity.linked", "oidc_identity.unlinked", "oidc_identity.mismatch",
-		"service_password.changed", "service_password.shown", "service_password.written":
-		if event.Data["user_id"] == "" {
-			return nil, nil
-		}
-		return []auditEntityRef{{"user", event.Data["user_id"], "user"}}, nil
-	case "person_password.claimed", "person_password.succeeded", "person_password.rejected",
-		"person_password.not_sent", "person_password.uncertain", "person_password.quarantined", "person_password.resolved",
-		"account_enrollment.invited":
-		return []auditEntityRef{{"user", event.Data["user_id"], "user"}}, nil
-	case "access_request.created", "approval_decision.recorded", "access_request.approved", "access_request.rejected", "access_request.cancelled":
-		return accessRequestEntityRefs(ctx, tx, event.Data["access_request_id"])
-	case "group_password_reset.changed":
-		return []auditEntityRef{{"group", event.Data["group_id"], "group"}}, nil
-	case "account_recovery.refused", "account_reset_link.made", "account_reset_link.opened":
-		return []auditEntityRef{{"user", event.Data["user_id"], "user"}}, nil
-	default:
-		return nil, nil
+	rule, ok := genericKinds[event.Kind()]
+	if !ok {
+		return nil, fmt.Errorf("unregistered history kind %q", event.Kind())
 	}
+	return rule(ctx, tx, event.Data)
+}
+
+// An entityRule says which catalog entries an entry is about, so it shows in
+// their History.
+type entityRule func(ctx context.Context, tx pgx.Tx, data map[string]string) ([]auditEntityRef, error)
+
+func fixed(refs func(data map[string]string) []auditEntityRef) entityRule {
+	return func(_ context.Context, _ pgx.Tx, data map[string]string) ([]auditEntityRef, error) {
+		return refs(data), nil
+	}
+}
+
+var (
+	// noEntity is for entries about Grant as a whole, and for failed
+	// sign-ins, which name only a hash of what was typed.
+	noEntity = fixed(func(map[string]string) []auditEntityRef { return nil })
+	person   = fixed(func(d map[string]string) []auditEntityRef {
+		if d["user_id"] == "" {
+			return nil
+		}
+		return []auditEntityRef{{"user", d["user_id"], "user"}}
+	})
+	domain = fixed(func(d map[string]string) []auditEntityRef {
+		return []auditEntityRef{{"domain", d["domain_id"], "domain"}}
+	})
+	domainOwner = fixed(func(d map[string]string) []auditEntityRef {
+		return []auditEntityRef{{"domain", d["domain_id"], "domain"}, {"user", d["user_id"], "owner"}}
+	})
+	delegation = fixed(func(d map[string]string) []auditEntityRef {
+		return []auditEntityRef{{"delegation", d["delegation_id"], "delegation"}, {"role", d["role_id"], "role"}, {"domain", d["domain_id"], "domain"}}
+	})
+	service = fixed(func(d map[string]string) []auditEntityRef {
+		return []auditEntityRef{{"service", d["service_id"], "service"}}
+	})
+	serviceRole = fixed(func(d map[string]string) []auditEntityRef {
+		return []auditEntityRef{{"service", d["service_id"], "service"}, {"role", d["role_id"], "role"}}
+	})
+	serviceAudience = fixed(func(d map[string]string) []auditEntityRef {
+		return []auditEntityRef{{"service", d["service_id"], "service"}, {"group", d["group_id"], "group"}}
+	})
+	group       = fixed(func(d map[string]string) []auditEntityRef { return []auditEntityRef{{"group", d["group_id"], "group"}} })
+	roleOrGroup = func(involvement string) entityRule {
+		return fixed(func(d map[string]string) []auditEntityRef {
+			var refs []auditEntityRef
+			if involvement != "" {
+				refs = append(refs, auditEntityRef{"user", d["user_id"], involvement})
+			}
+			if d["role_id"] != "" {
+				return append(refs, auditEntityRef{"role", d["role_id"], "role"})
+			}
+			return append(refs, auditEntityRef{"group", d["group_id"], "group"})
+		})
+	}
+	membershipEnd = fixed(func(d map[string]string) []auditEntityRef {
+		return []auditEntityRef{{"user", d["user_id"], "member"}, {"group", d["group_id"], "group"}}
+	})
+	roleAssignmentEnd = fixed(func(d map[string]string) []auditEntityRef {
+		return []auditEntityRef{{"user", d["user_id"], "assignee"}, {"role", d["role_id"], "role"}}
+	})
+	accessRequest entityRule = func(ctx context.Context, tx pgx.Tx, d map[string]string) ([]auditEntityRef, error) {
+		return accessRequestEntityRefs(ctx, tx, d["access_request_id"])
+	}
+)
+
+// genericKinds lists every kind of generic history entry Grant records, and
+// whose History each shows in. Recording a kind not listed fails, and a test
+// checks that every kind the code names is listed.
+var genericKinds = map[string]entityRule{
+	"domain.created": domain, "domain.updated": domain, "domain.retired": domain, "domain.restored": domain,
+	"domain_owner.added": domainOwner, "domain_owner.removed": domainOwner,
+	"delegation.created": delegation, "delegation.ended": delegation,
+	"service.created": service, "service.updated": service, "service.disabled": service, "service.enabled": service,
+	"service.role_added": serviceRole, "service.role_removed": serviceRole,
+	"service.audience_added": serviceAudience, "service.audience_removed": serviceAudience,
+	"access_request.created": accessRequest, "access_request.approved": accessRequest, "access_request.rejected": accessRequest,
+	"access_request.cancelled": accessRequest, "approval_decision.recorded": accessRequest,
+	"group_password_reset.changed": group,
+	"time_limit.changed":           roleOrGroup(""),
+	"access_reminder.queued":       roleOrGroup("member"),
+	"membership.end_changed":       membershipEnd,
+	"role_assignment.end_changed":  roleAssignmentEnd,
+
+	"bootstrap.confirmed": person, "user.pseudonymised": person, "directory_password.set": person,
+	"api_token.issued": person, "api_token.comment_changed": person, "api_token.revoked": person,
+	"web_session.created": person, "web_session.revoked": person, "web_session.confirmed": person,
+	"account_session.created": person, "account_session.revoked": person, "account_session.rotated": person,
+	"account_profile.updated":              person,
+	"account_email.verification_requested": person, "account_email.verified": person, "account_email.verification_cancelled": person,
+	"account_email.change_requested": person, "account_email.change_resent": person, "account_email.change_cancelled": person,
+	"account_email.new_mailbox_confirmed": person, "account_email.previous_address_confirmed": person, "account_email.change_activated": person,
+	"account_enrollment.invited": person, "account_enrollment.mailbox_proved": person,
+	"account_recovery.issued": person, "account_recovery.refused": person, "account_recovery.mailbox_proved": person,
+	"account_reset_link.made": person, "account_reset_link.opened": person,
+	"oidc_identity.linked": person, "oidc_identity.unlinked": person, "oidc_identity.mismatch": person, "oidc_identity.link_allowed": person, "oidc_identity.link_withdrawn": person,
+	"service_password.changed": person, "service_password.shown": person, "service_password.written": person,
+	"sign_in.unlocked": person, "sign_in.sessions_ended": person,
+	"person_password.claimed": person, "person_password.succeeded": person, "person_password.rejected": person,
+	"person_password.not_sent": person, "person_password.uncertain": person, "person_password.quarantined": person,
+	"person_password.resolved": person, "person_password.unconfirmed": person,
+
+	"builtin_login.failed": noEntity, "ldap_login.failed": noEntity, "oidc_login.failed": noEntity, "account_login.failed": noEntity,
+	"sign_in.changed": noEntity, "account_portal.disabled": noEntity, "directory.imported": noEntity,
+	"ldap_sync.started": noEntity, "ldap_sync.stopped": noEntity, "ldap_sync.resumed": noEntity, "ldap_sync.takeover_confirmed": noEntity, "ldap_sync.behind": noEntity,
+	"person_password_policy.changed": noEntity, "person_password_policy.applied": noEntity, "person_password_policy.failed": noEntity,
+}
+
+// databaseKinds are written by database triggers, with the rows that say
+// whose History they belong in (migrations 000033 and 000035), when a
+// set-password link or a reset ends. The code only reads them.
+var databaseKinds = map[string]bool{"account_enrollment.ended": true, "account_recovery.ended": true}
+
+// GenericKinds lists the generic kinds, sorted.
+func GenericKinds() []string {
+	kinds := make([]string, 0, len(genericKinds))
+	for kind := range genericKinds {
+		kinds = append(kinds, kind)
+	}
+	sort.Strings(kinds)
+	return kinds
 }
 
 // relationshipAccessRequest returns the request whose approval created the

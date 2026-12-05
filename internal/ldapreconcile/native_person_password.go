@@ -3,6 +3,7 @@ package ldapreconcile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -18,6 +19,10 @@ var ErrPersonCurrent = personpassword.ErrCurrent
 var ErrPersonPolicy = personpassword.ErrDrift
 var ErrPersonDirectory = errors.New("person password directory unavailable")
 
+// ErrNotSyncedHere is ErrPersonDirectory while the directory isn't the one
+// sync writes to, such as before a root owner agrees to start it there.
+var ErrNotSyncedHere = fmt.Errorf("%w: sync hasn't started in this directory", ErrPersonDirectory)
+
 // NativePersonConfig writes people's passwords with Grant's one directory
 // account. It reads the policy and people with that account too; WriterDN and
 // WriterPassword are the same account's, named for the write they make.
@@ -27,8 +32,8 @@ type NativePersonConfig struct {
 }
 
 // NewNativePersonConfig checks that people and service accounts live in
-// separate subtrees, that Grant's account is neither of them, and that the
-// password policy entry governs people. directory must already be valid.
+// separate subtrees and that the password policy entry governs people.
+// directory must already be valid, which keeps Grant's account out of both.
 func NewNativePersonConfig(directory Config, policyDN string) (NativePersonConfig, error) {
 	d := directory
 	d.UsernameAttribute, d.UserFilter, d.OperationTimeout = "uid", "(objectClass=inetOrgPerson)", 2*time.Second
@@ -52,8 +57,6 @@ func NewNativePersonConfig(directory Config, policyDN string) (NativePersonConfi
 	switch {
 	case people.EqualFold(services) || people.AncestorOfFold(services) || services.AncestorOfFold(people):
 		return c, errors.New("ldap.users_base_dn and ldap.service_accounts_base_dn must be separate subtrees")
-	case account.EqualFold(people) || account.EqualFold(services) || people.AncestorOfFold(account) || services.AncestorOfFold(account):
-		return c, errors.New("ldap.bind_dn must be outside the people and service-account subtrees")
 	case account.EqualFold(directoryManager):
 		// 389 DS applies no password policy to its root account, so the
 		// password rules would silently stop applying to people.
@@ -73,7 +76,38 @@ func DefaultPasswordPolicyDN(usersBaseDN string) string {
 	return "cn=" + escape.Replace("cn=nsPwPolicyEntry_subtree,"+usersBaseDN) + ",cn=nsPwPolicyContainer," + usersBaseDN
 }
 
-type NativePersonPasswordWriter struct{ config NativePersonConfig }
+type NativePersonPasswordWriter struct {
+	config NativePersonConfig
+	synced SyncedHere
+}
+
+// SyncedHere reports whether sync writes to the directory named identity
+// (directoryIdentity): the one it started in.
+type SyncedHere func(ctx context.Context, identity string) (bool, error)
+
+// OnlyWhereSynced makes passwords and the password policy go only to the
+// directory sync writes to, so a directory Grant was pointed at since gets
+// nothing until a root owner agrees to start syncing there.
+func (w *NativePersonPasswordWriter) OnlyWhereSynced(synced SyncedHere) { w.synced = synced }
+
+// syncedHere checks conn reaches the directory sync writes to.
+func (w *NativePersonPasswordWriter) syncedHere(ctx context.Context, conn *ldap.Conn) error {
+	if w.synced == nil {
+		return nil
+	}
+	identity, err := directoryIdentity(ctx, &LDAPDirectory{config: w.config.Directory, conn: conn}, w.config.Directory)
+	if err != nil {
+		return fmt.Errorf("%w: reading its identity: %v", ErrPersonDirectory, err)
+	}
+	ok, err := w.synced(ctx, identity)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrPersonDirectory, err)
+	}
+	if !ok {
+		return ErrNotSyncedHere
+	}
+	return nil
+}
 
 func NewNativePersonPasswordWriter(c NativePersonConfig) *NativePersonPasswordWriter {
 	return &NativePersonPasswordWriter{config: c}
@@ -86,7 +120,10 @@ func personPolicyAttributes(p personpassword.Policy) map[string]string {
 		}
 		return "off"
 	}
-	specials := "0"
+	mix, specials := "0", "0"
+	if p.RequireMix {
+		mix = "1"
+	}
 	if p.RequireSpecial {
 		specials = "1"
 	}
@@ -100,7 +137,7 @@ func personPolicyAttributes(p personpassword.Policy) map[string]string {
 		"passwordExp": onoff(p.MaximumAgeSeconds > 0), "passwordMaxAge": strconv.Itoa(p.MaximumAgeSeconds),
 		"passwordHistory": onoff(p.HistoryCount > 0), "passwordInHistory": strconv.Itoa(p.HistoryCount),
 		"passwordMustChange": "off", "passwordMinAge": "0", "passwordMinCategories": "0",
-		"passwordMinDigits": "1", "passwordMinUppers": "1", "passwordMinLowers": "1", "passwordMinSpecials": specials,
+		"passwordMinDigits": mix, "passwordMinUppers": mix, "passwordMinLowers": mix, "passwordMinSpecials": specials,
 		"passwordMinAlphas": "0", "passwordMaxRepeats": "0", "passwordMin8bit": "0",
 		"passwordPalindrome": "off", "passwordDictCheck": "off", "passwordUserAttributes": "",
 	}
@@ -113,14 +150,17 @@ func (w *NativePersonPasswordWriter) observer(ctx context.Context) (*ldap.Conn, 
 	}
 	conn, err := Dial(ctx, w.config.Directory)
 	if err != nil {
-		return nil, ErrPersonDirectory
+		return nil, fmt.Errorf("%w: %v", ErrPersonDirectory, err)
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	err = conn.Bind(w.config.Directory.BindDN, w.config.Directory.BindPassword)
 	stop()
-	if err != nil || ctx.Err() != nil {
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
 		conn.Close()
-		return nil, ErrPersonDirectory
+		return nil, fmt.Errorf("%w: signing in: %v", ErrPersonDirectory, err)
 	}
 	return conn, nil
 }
@@ -181,6 +221,9 @@ func (w *NativePersonPasswordWriter) ProjectPolicy(ctx context.Context, p person
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
+	if err := w.syncedHere(ctx, conn); err != nil {
+		return err
+	}
 	request := ldap.NewModifyRequest(w.config.PolicyDN, nil)
 	for name, value := range personPolicyAttributes(p) {
 		if value == "" {
@@ -190,7 +233,7 @@ func (w *NativePersonPasswordWriter) ProjectPolicy(ctx context.Context, p person
 		}
 	}
 	if err = conn.Modify(request); err != nil {
-		return ErrPersonDirectory
+		return fmt.Errorf("%w: writing the policy entry: %v", ErrPersonDirectory, err)
 	}
 	return w.checkPolicy(conn, p)
 }
@@ -268,7 +311,11 @@ func (w *NativePersonPasswordWriter) WritePassword(ctx context.Context, username
 		return accountstate.NotSent, err
 	}
 	stop := context.AfterFunc(ctx, func() { observer.Close() })
-	dn, err := w.target(observer, username, p)
+	err = w.syncedHere(ctx, observer)
+	var dn string
+	if err == nil {
+		dn, err = w.target(observer, username, p)
+	}
 	stop()
 	observer.Close()
 	if err != nil {

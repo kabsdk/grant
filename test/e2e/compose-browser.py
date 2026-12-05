@@ -19,8 +19,12 @@ PASSWORD = "Compose synthetic cedar tree 84!"
 
 def submit(page, action):
     form = page.locator('form[action="' + action + '"]').first
+    button = form.locator("button[type=submit], button:not([type])").first
+    if not button.is_visible():
+        # Sign out sits in the user menu; open it as a person would.
+        form.locator("xpath=ancestor::details[1]/summary").click()
     with page.expect_response(lambda r: r.request.method == "POST" and urlsplit(r.url).path == action) as result:
-        form.locator("button[type=submit], button:not([type])").first.click()
+        button.click()
     response = result.value
     # Observe the browser's own header; never manufacture or intercept it.
     expected = MANAGEMENT if page.url.startswith(MANAGEMENT) else PUBLIC
@@ -39,10 +43,11 @@ with sync_playwright() as p:
     try:
         public.goto(PUBLIC + "/login")
         management.goto(MANAGEMENT + "/login")
-        # Each site has its own stylesheet and says which site it is.
+        # Each site has its own stylesheet and says which site it is; My
+        # account names the organisation, if any, not Grant.
         for page, origin, site, sheet in ((public, PUBLIC, "My account", "account.css"), (management, MANAGEMENT, "Management", "style.css")):
-            brand = page.locator("header .brand").inner_text()
-            assert "Grant" in brand and site in brand
+            brand = page.locator("header .brand").text_content()
+            assert site in brand and ("Grant" in brand) == (site == "Management"), brand
             assert page.locator('form[action="/login"]').is_visible()
             assert page.locator(f'link[href="/static/{sheet}"]').count() == 1
             assert context.request.get(origin + "/static/" + sheet).ok
@@ -50,7 +55,7 @@ with sync_playwright() as p:
         public.get_by_label("Username", exact=True).fill("administrator")
         public.get_by_label("Password", exact=True).fill("synthetic unsupported account")
         assert submit(public, "/login") == 401
-        assert "recovery account does not sign in here" in public.locator('[role="alert"]').inner_text()
+        assert "administrator signs in to Management" in public.locator('[role="alert"]').inner_text()
         assert public.locator('a[href$="/login/break-glass"]').count() == 0
 
         public.get_by_label("Username", exact=True).fill("alice")

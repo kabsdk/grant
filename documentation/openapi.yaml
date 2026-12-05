@@ -253,6 +253,11 @@ paths:
         '415': {$ref: '#/components/responses/Problem'}
         '422': {$ref: '#/components/responses/Problem'}
         '428': {$ref: '#/components/responses/Problem'}
+        '503':
+          description: The mail queue is full, so the person's previous confirmed address can't be told of an email change.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
   /users/{username}/effective-roles:
     parameters:
       - $ref: '#/components/parameters/Username'
@@ -388,7 +393,8 @@ paths:
       tags: [Domains]
       operationId: patchDomain
       description: >-
-        Retires or restores a domain. Only an empty domain can be retired,
+        Changes a domain's display name and description, or retires or
+        restores it. Only an empty domain can be retired,
         unless retire_contents is true: then everything inside is retired too.
         Preview that with GET /impact?domain=. Retiring ends the domain's
         owners and delegations; restoring brings the domain back empty.
@@ -517,7 +523,7 @@ paths:
         - $ref: '#/components/parameters/PageSize'
         - $ref: '#/components/parameters/PageToken'
       responses:
-        '200': {$ref: '#/components/responses/UserReferencePage'}
+        '200': {$ref: '#/components/responses/MemberPage'}
         '400': {$ref: '#/components/responses/Problem'}
         '404': {$ref: '#/components/responses/Problem'}
   /groups/{group}/memberships/{username}:
@@ -527,12 +533,22 @@ paths:
     put:
       tags: [Memberships]
       operationId: putGroupMembership
+      description: >-
+        Gives the account the group directly. A body chooses its last day,
+        also for access that exists; within a time limit, and only earlier
+        when the group takes requests only.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LinkEnd'}
       responses:
         '201': {$ref: '#/components/responses/LinkCreated'}
         '204': {$ref: '#/components/responses/LinkNoOp'}
         '403': {$ref: '#/components/responses/Problem'}
         '404': {$ref: '#/components/responses/Problem'}
         '409': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
         '422': {$ref: '#/components/responses/Problem'}
     delete:
       tags: [Memberships]
@@ -675,7 +691,7 @@ paths:
         - $ref: '#/components/parameters/PageSize'
         - $ref: '#/components/parameters/PageToken'
       responses:
-        '200': {$ref: '#/components/responses/UserReferencePage'}
+        '200': {$ref: '#/components/responses/MemberPage'}
         '400': {$ref: '#/components/responses/Problem'}
         '404': {$ref: '#/components/responses/Problem'}
   /roles/{role}/assignments/{username}:
@@ -685,12 +701,22 @@ paths:
     put:
       tags: [Assignments]
       operationId: putRoleUserAssignment
+      description: >-
+        Gives the account the role directly. A body chooses its last day,
+        also for access that exists; within a time limit, and only earlier
+        when the role takes requests only.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LinkEnd'}
       responses:
         '201': {$ref: '#/components/responses/LinkCreated'}
         '204': {$ref: '#/components/responses/LinkNoOp'}
         '403': {$ref: '#/components/responses/Problem'}
         '404': {$ref: '#/components/responses/Problem'}
         '409': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
         '422': {$ref: '#/components/responses/Problem'}
     delete:
       tags: [Assignments]
@@ -900,6 +926,37 @@ paths:
       tags: [Services]
       operationId: deleteServiceRole
       description: Stops offering the role in the service. Nobody loses the role.
+      responses:
+        '204': {$ref: '#/components/responses/LinkNoOp'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+  /services/{service}/audience/{group}:
+    parameters:
+      - $ref: '#/components/parameters/ServiceName'
+      - $ref: '#/components/parameters/GroupName'
+    put:
+      tags: [Services]
+      operationId: putServiceAudience
+      description: >-
+        Lets the group's members ask for the service's roles in My account.
+        Once a service has a group here, only members of its groups may ask;
+        others no longer see it there. The group must be active; a service
+        takes at most 20.
+      responses:
+        '201': {$ref: '#/components/responses/LinkCreated'}
+        '204': {$ref: '#/components/responses/LinkNoOp'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [Services]
+      operationId: deleteServiceAudience
+      description: >-
+        Stops letting the group's members ask, unless another group lets them.
+        Removing the last group lets everyone ask. Nobody loses access, and
+        waiting requests stay.
       responses:
         '204': {$ref: '#/components/responses/LinkNoOp'}
         '403': {$ref: '#/components/responses/Problem'}
@@ -1209,6 +1266,11 @@ paths:
         '413': {$ref: '#/components/responses/Problem'}
         '415': {$ref: '#/components/responses/Problem'}
         '422': {$ref: '#/components/responses/Problem'}
+        '429':
+          description: The requester made 30 requests in the last hour; Retry-After says when to try again.
+          headers:
+            Retry-After: {schema: {type: integer}}
+          content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
   /access-requests/{request_id}:
     parameters:
       - $ref: '#/components/parameters/RequestID'
@@ -1366,16 +1428,18 @@ components:
       headers:
         Location: {$ref: '#/components/headers/Location'}
     LinkNoOp:
-      description: The requested link state already held, or DELETE ended it. No body.
-    UserReferencePage:
-      description: A page of direct user references.
+      description: >-
+        The link already held, and a PUT body may have changed its last day;
+        or DELETE ended it. No body.
+    MemberPage:
+      description: A page of accounts given it directly.
       content:
         application/json:
           schema:
             type: object
             required: [users, next_page_token]
             properties:
-              users: {type: array, items: {$ref: '#/components/schemas/UserReference'}}
+              users: {type: array, items: {$ref: '#/components/schemas/Member'}}
               next_page_token: {$ref: '#/components/schemas/NextPageToken'}
     GroupReferencePage:
       description: A page of direct group references.
@@ -1461,10 +1525,10 @@ components:
             only root owners may, and others get 403.
           $ref: '#/components/schemas/POSIXIDNumber'
         home_directory:
-          description: Defaults to /home/<username> for people and /nonexistent for service accounts.
+          description: Defaults to <posix_defaults.home_base>/<username> for people (/home/<username> unless set) and /nonexistent for service accounts.
           $ref: '#/components/schemas/AbsolutePath'
         login_shell:
-          description: Defaults to /bin/bash for people and /sbin/nologin for service accounts.
+          description: Defaults to posix_defaults.shell for people (/bin/bash unless set) and posix_defaults.service_shell for service accounts (/sbin/nologin).
           $ref: '#/components/schemas/AbsolutePath'
         send_password_link:
           description: >-
@@ -1531,7 +1595,7 @@ components:
     PasswordRules:
       type: object
       additionalProperties: false
-      required: [type, revision, minimum_length, maximum_length, maximum_age_seconds, history_count, require_special_character, ldap_status]
+      required: [type, revision, minimum_length, maximum_length, maximum_age_seconds, history_count, require_character_mix, require_special_character, ldap_status]
       properties:
         type: {type: string, const: password_rules}
         revision: {type: integer, format: int64, minimum: 1}
@@ -1547,8 +1611,11 @@ components:
           type: integer
           minimum: 0
           maximum: 24
+        require_character_mix:
+          description: Whether a password needs an uppercase and a lowercase letter and a digit.
+          type: boolean
         require_special_character:
-          description: Whether a password needs a character other than a letter or digit, such as ! or #. Uppercase, lowercase and a digit are always required.
+          description: Whether a password needs a character other than a letter or digit, such as ! or #.
           type: boolean
         ldap_status:
           description: Whether LDAP has these rules yet.
@@ -1563,11 +1630,12 @@ components:
           description: 0 for never, or 3600 to 31536000.
           type: integer
         history_count: {type: integer, minimum: 0, maximum: 24}
+        require_character_mix: {type: boolean}
         require_special_character: {type: boolean}
     Service:
       type: object
       additionalProperties: false
-      required: [type, uid, name, domain, display_name, description, url, status, revision, created_at, updated_at, roles]
+      required: [type, uid, name, domain, display_name, description, url, status, revision, created_at, updated_at, roles, audience]
       properties:
         type: {type: string, const: service}
         uid: {$ref: '#/components/schemas/UID'}
@@ -1593,6 +1661,13 @@ components:
             active and requestable.
           type: array
           items: {$ref: '#/components/schemas/RoleName'}
+        audience:
+          description: >-
+            Names of the groups whose members may ask for its roles in My
+            account, however they have the group. Empty: everyone may.
+          type: array
+          maxItems: 20
+          items: {$ref: '#/components/schemas/GroupName'}
     ServiceCreate:
       type: object
       additionalProperties: false
@@ -1782,17 +1857,25 @@ components:
     AccessRequestCreate:
       type: object
       additionalProperties: false
-      description: Anyone may request a group or role for anyone; subject defaults to the caller.
+      description: >-
+        Anyone may request a group or role for anyone; subject defaults to the
+        caller. When the subject has it directly until a last day, the request
+        asks to keep it longer, and its duration must end later than that day.
+        When they have it with no end, there is nothing to ask for.
       required: [type, target]
       properties:
         type: {type: string, const: access_request}
         subject: {$ref: '#/components/schemas/CanonicalName'}
         target: {$ref: '#/components/schemas/TargetInput'}
-        reason: {type: string}
+        reason: {type: string, maxLength: 500}
+        duration:
+          description: Defaults to the target's time limit, or none without one.
+          allOf: [{$ref: '#/components/schemas/RequestDuration'}]
     AccessRequest:
       type: object
       additionalProperties: false
-      required: [type, uid, requester, subject, target, reason, status, approvals_required, approvals, created_at, resolved_at]
+      required: [type, uid, requester, subject, target, reason, status, approvals_required, approvals, created_at, resolved_at,
+        duration, gives, keep_longer, service, ends_on]
       properties:
         type: {type: string, const: access_request}
         uid: {$ref: '#/components/schemas/UID'}
@@ -1809,14 +1892,43 @@ components:
         created_at: {type: string, format: date-time}
         resolved_at:
           oneOf: [{type: string, format: date-time}, {type: 'null'}]
+        duration:
+          description: What was asked.
+          allOf: [{$ref: '#/components/schemas/RequestDuration'}]
+        gives:
+          description: >-
+            What it gives if approved now: the shortest of duration, each
+            approval's choice and the target's time limit.
+          allOf: [{$ref: '#/components/schemas/RequestDuration'}]
+        keep_longer:
+          description: It asks to keep direct access that has a last day; approving it moves that day.
+          type: boolean
+        service:
+          description: The My account service it was asked through; null when asked elsewhere.
+          oneOf: [{$ref: '#/components/schemas/CanonicalName'}, {type: 'null'}]
+        ends_on:
+          description: The last day its approval gave; null for no end, and before approval.
+          oneOf: [{type: string, format: date}, {type: 'null'}]
     ApprovalDecisionCreate:
       type: object
       additionalProperties: false
+      description: A rejection needs a reason, and has no duration.
       required: [type, decision]
       properties:
         type: {type: string, const: approval_decision}
         decision: {type: string, enum: [approve, reject]}
-        reason: {type: string}
+        reason: {type: string, maxLength: 500}
+        duration:
+          description: >-
+            How long an approval gives. It may shorten what the request gives
+            now, never lengthen it; it defaults to that.
+          allOf: [{$ref: '#/components/schemas/RequestDuration'}]
+    RequestDuration:
+      description: >-
+        How long a request gives, counted from the day it is approved: a week,
+        1, 3 or 6 months, a year, or none for no end.
+      type: string
+      enum: [1w, 1m, 3m, 6m, 1y, none]
     AuditActor:
       type: object
       additionalProperties: false
@@ -1925,6 +2037,12 @@ components:
             Whether owners and holders of manage_members may add members
             directly. When false, it takes requests only.
           type: boolean
+        time_limit:
+          description: >-
+            null removes it. A shorter limit moves the last day of longer
+            direct access to the new limit from today; nobody loses access
+            that day.
+          oneOf: [{$ref: '#/components/schemas/TimeLimit'}, {type: 'null'}]
     GroupPatch:
       type: object
       additionalProperties: false
@@ -1951,6 +2069,12 @@ components:
             Whether owners and holders of manage_members may add members
             directly. When false, it takes requests only.
           type: boolean
+        time_limit:
+          description: >-
+            null removes it. A shorter limit moves the last day of longer
+            direct access to the new limit from today; nobody loses access
+            that day.
+          oneOf: [{$ref: '#/components/schemas/TimeLimit'}, {type: 'null'}]
         self_service_password_reset:
           description: >-
             false turns self-service password reset off for everyone who has
@@ -1960,8 +2084,10 @@ components:
     DomainPatch:
       type: object
       additionalProperties: false
-      required: [status]
+      description: Either status, or display_name and description; not both. The built-in domains can't be changed.
       properties:
+        display_name: {type: string, minLength: 1}
+        description: {type: string}
         status: {type: string, enum: [active, retired]}
         retire_contents:
           description: Also retire everything still inside. Without it, only an empty domain can be retired.
@@ -1978,8 +2104,10 @@ components:
         username: {$ref: '#/components/schemas/CanonicalName'}
         display_name: {type: string}
         email:
-          description: A valid address for people; empty for service accounts.
-          type: string
+          description: >-
+            A valid address for people; empty for service accounts. Null for a
+            person, unless the caller manages people or is that person.
+          oneOf: [{type: string}, {type: 'null'}]
         status: {$ref: '#/components/schemas/Lifecycle'}
         revision: {type: integer, format: int64, minimum: 1}
         created_at: {type: string, format: date-time}
@@ -1987,10 +2115,16 @@ components:
         kind: {$ref: '#/components/schemas/UserKind'}
         surname: {type: string}
         uid_number:
-          description: Null only for the break-glass account, which is never written to LDAP.
+          description: >-
+            Null for the break-glass account, which is never written to LDAP,
+            and for a person whose email is null.
           oneOf: [{$ref: '#/components/schemas/POSIXIDNumber'}, {type: 'null'}]
-        home_directory: {type: string}
-        login_shell: {type: string}
+        home_directory:
+          description: Null for a person whose email is null.
+          oneOf: [{type: string}, {type: 'null'}]
+        login_shell:
+          description: Null for a person whose email is null.
+          oneOf: [{type: string}, {type: 'null'}]
         domain:
           description: >-
             A service account's domain, empty for the root domain. Null for
@@ -2057,7 +2191,7 @@ components:
       type: object
       additionalProperties: false
       required: [type, uid, name, domain, display_name, description, status, revision, created_at, updated_at, gid_number,
-        builtin, protected, requestable, approvals_required, direct_add, self_service_password_reset]
+        builtin, protected, requestable, approvals_required, direct_add, time_limit, self_service_password_reset]
       properties:
         type: {type: string, const: group}
         uid: {$ref: '#/components/schemas/UID'}
@@ -2079,6 +2213,8 @@ components:
         requestable: {type: boolean}
         approvals_required: {type: integer, minimum: 1, maximum: 5}
         direct_add: {type: boolean}
+        time_limit:
+          oneOf: [{$ref: '#/components/schemas/TimeLimit'}, {type: 'null'}]
         self_service_password_reset:
           description: >-
             Whether the group's members may reset a forgotten password
@@ -2091,7 +2227,7 @@ components:
       type: object
       additionalProperties: false
       required: [type, uid, name, domain, display_name, description, status, revision, created_at, updated_at,
-        builtin, requestable, approvals_required, direct_add]
+        builtin, requestable, approvals_required, direct_add, time_limit]
       properties:
         type: {type: string, const: role}
         uid: {$ref: '#/components/schemas/UID'}
@@ -2109,13 +2245,38 @@ components:
         requestable: {type: boolean}
         approvals_required: {type: integer, minimum: 1, maximum: 5}
         direct_add: {type: boolean}
-    UserReference:
+        time_limit:
+          oneOf: [{$ref: '#/components/schemas/TimeLimit'}, {type: 'null'}]
+    TimeLimit:
+      description: >-
+        The longest a group or role is given for: a week, 1, 3 or 6 months,
+        or a year. Direct access and approved requests get a last day within
+        it.
+      type: string
+      enum: [1w, 1m, 3m, 6m, 1y]
+    EndsOn:
+      description: >-
+        The last day of access, a UTC date; null for no end. Grant ends the
+        access soon after that day is over.
+      oneOf: [{type: string, format: date}, {type: 'null'}]
+    Member:
+      description: An account given the group or role directly.
       type: object
       additionalProperties: false
-      required: [uid, username]
+      required: [uid, username, ends_on]
       properties:
         uid: {$ref: '#/components/schemas/UID'}
         username: {$ref: '#/components/schemas/CanonicalName'}
+        ends_on: {$ref: '#/components/schemas/EndsOn'}
+    LinkEnd:
+      description: >-
+        The last day of a membership or role assignment. Without a body, new
+        access gets the time limit from today, or no end without a limit, and
+        existing access keeps its last day.
+      type: object
+      additionalProperties: false
+      properties:
+        ends_on: {$ref: '#/components/schemas/EndsOn'}
     NamedReference:
       type: object
       additionalProperties: false

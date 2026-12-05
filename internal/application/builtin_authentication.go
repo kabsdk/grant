@@ -12,8 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"grant/internal/accountstate"
+	"grant/internal/personpassword"
 
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/argon2"
@@ -21,8 +25,12 @@ import (
 )
 
 const (
-	// management_ui.admin_password_min_length replaces this minimum.
-	DefaultBuiltinPasswordMinimumLength = 8
+	// management_ui.admin_password_min_length replaces this minimum. The
+	// break-glass password is a single factor, for which NIST SP 800-63B
+	// asks for 15 characters; 8, its minimum alongside a second factor, is
+	// as low as it goes.
+	DefaultBuiltinPasswordMinimumLength = 15
+	LowestBuiltinPasswordMinimumLength  = 8
 	MaximumBuiltinPasswordLength        = 128
 	argonMemory                         = 19 * 1024
 	argonIterations                     = 2
@@ -30,8 +38,6 @@ const (
 	argonSaltLength                     = 16
 	argonKeyLength                      = 32
 	sessionPrefix                       = "grant_session_"
-	sessionIdle                         = 30 * time.Minute
-	sessionAbsolute                     = 8 * time.Hour
 )
 
 // BuiltinPasswordPolicy is selected by the deployment when a built-in
@@ -43,8 +49,8 @@ type BuiltinPasswordPolicy struct {
 }
 
 func NewBuiltinPasswordPolicy(minimumLength int, checkCommonPassword bool) (BuiltinPasswordPolicy, error) {
-	if minimumLength < 1 || minimumLength > MaximumBuiltinPasswordLength {
-		return BuiltinPasswordPolicy{}, fmt.Errorf("built-in password minimum length must be between 1 and %d", MaximumBuiltinPasswordLength)
+	if minimumLength < LowestBuiltinPasswordMinimumLength || minimumLength > MaximumBuiltinPasswordLength {
+		return BuiltinPasswordPolicy{}, fmt.Errorf("built-in password minimum length must be between %d and %d", LowestBuiltinPasswordMinimumLength, MaximumBuiltinPasswordLength)
 	}
 	return BuiltinPasswordPolicy{minimumLength: minimumLength, checkCommonPassword: checkCommonPassword}, nil
 }
@@ -53,6 +59,9 @@ func DefaultBuiltinPasswordPolicy() BuiltinPasswordPolicy {
 	return BuiltinPasswordPolicy{minimumLength: DefaultBuiltinPasswordMinimumLength, checkCommonPassword: true}
 }
 
+// blockedPasswords adds to the common passwords people's passwords are
+// checked against (personpassword.Common) a few long ones that suit this
+// account.
 var blockedPasswords = map[string]struct{}{
 	"123456789012345": {}, "administrator": {}, "correcthorsebatterystaple": {},
 	"grantadministrator": {}, "letmeinletmein": {}, "passwordpassword": {},
@@ -65,6 +74,12 @@ type WebSession struct {
 	CreatedAt         time.Time
 	IdleExpiresAt     time.Time
 	AbsoluteExpiresAt time.Time
+	// KnownBrowser is the token for the browser's known-browser cookie,
+	// after a password sign-in.
+	KnownBrowser string
+	// Confirmation is set when the sign-in confirmed the session that asked
+	// instead of making one: there is no token.
+	Confirmation bool
 }
 
 func ValidateBuiltinPassword(password string) error {
@@ -72,7 +87,7 @@ func ValidateBuiltinPassword(password string) error {
 }
 
 func validateBuiltinPassword(password string, policy BuiltinPasswordPolicy) error {
-	if policy.minimumLength < 1 || policy.minimumLength > MaximumBuiltinPasswordLength {
+	if policy.minimumLength < LowestBuiltinPasswordMinimumLength || policy.minimumLength > MaximumBuiltinPasswordLength {
 		return errors.New("invalid built-in password policy")
 	}
 	password = norm.NFC.String(password)
@@ -84,8 +99,8 @@ func validateBuiltinPassword(password string, policy BuiltinPasswordPolicy) erro
 		return &AppError{Kind: KindValidation, Field: "password", Message: fmt.Sprintf("password must contain at most %d characters", MaximumBuiltinPasswordLength)}
 	}
 	if policy.checkCommonPassword {
-		if _, found := blockedPasswords[strings.ToLower(password)]; found {
-			return &AppError{Kind: KindValidation, Field: "password", Message: "password is present in Grant's blocked-password list"}
+		if _, found := blockedPasswords[strings.ToLower(password)]; found || personpassword.Common(password) {
+			return &AppError{Kind: KindValidation, Field: "password", Message: "password is a common one; choose another"}
 		}
 	}
 	return nil
@@ -150,7 +165,7 @@ func loginIdentifierDigest(username string) []byte {
 
 // ConfigureAdministratorPassword installs the recovery password supplied by
 // the deployment. It may be called once, during process startup. Grant never
-// persists or changes this password; changing GRANT_ADMIN_PASSWORD and
+// persists or changes this password; changing management_ui.admin_password and
 // restarting is the only rotation path.
 func (s *Service) ConfigureAdministratorPassword(ctx context.Context, password string, policy BuiltinPasswordPolicy) error {
 	if s.administratorPasswordHash != "" {
@@ -193,31 +208,21 @@ func sessionDigest(token string) []byte {
 	return digest[:]
 }
 
-// LoginBuiltin verifies a local password and creates an opaque server-side
-// browser session. Authentication failures deliberately have one public shape.
-func (s *Service) LoginBuiltin(ctx context.Context, username, password string) (WebSession, error) {
-	return s.loginBuiltin(ctx, "", username, password)
-}
-
-// loginBuiltin counts attempts for the username, and when the visitor's
-// address is known, for the username at that address.
-func (s *Service) loginBuiltin(ctx context.Context, address, username, password string) (WebSession, error) {
-	username = strings.TrimSpace(username)
+// loginBuiltin verifies a local password and creates an opaque server-side
+// browser session; its failures have one public shape. It counts attempts for the username, and when the visitor's
+// address is known, for the username at that address. Attempts at one such
+// name run one at a time, so the lock can't be raced past.
+func (s *Service) loginBuiltin(ctx context.Context, attempt PasswordAttempt) (WebSession, error) {
+	username := strings.TrimSpace(attempt.Username)
 	identifier := loginIdentifierDigest(username)
-	if address != "" {
-		identifier = loginIdentifierDigest(username + "\x00" + addressKey(address))
+	if attempt.Address != "" {
+		identifier = loginIdentifierDigest(username + "\x00" + addressKey(attempt.Address))
 	}
-	admitted, err := s.admitSignInAttempt(ctx, identifier)
-	if err != nil {
+	if err := s.admitAddress(ctx, attempt.Address); err != nil {
 		return WebSession{}, err
 	}
-	if !admitted {
-		return s.failedSignIn(ctx, credentialBuiltin, identifier, false)
-	}
-
 	var principal Principal
-	encoded := s.administratorPasswordHash
-	err = s.pool.QueryRow(ctx, `SELECT id::text,username FROM users
+	err := s.pool.QueryRow(ctx, `SELECT id::text,username FROM users
 		WHERE username=$1 AND username=$2 AND status='active' AND is_break_glass`, username, BreakGlassUsername).
 		Scan(&principal.UserID, &principal.Username)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -225,19 +230,51 @@ func (s *Service) loginBuiltin(ctx context.Context, address, username, password 
 	} else if err != nil {
 		return WebSession{}, err
 	}
+	lease, err := accountstate.AcquireSignIn(ctx, s.pool, identifier)
+	if err != nil {
+		return WebSession{}, err
+	}
+	defer lease.Close()
+	transact := leaseTransactor(lease)
+	browser := browserDigest(attempt.KnownBrowser)
+	var known bool
+	var lockedUntil time.Time
+	if err := lease.Transact(ctx, func(txCtx context.Context, tx pgx.Tx) error {
+		var err error
+		if lockedUntil, err = accountstate.LockedUntil(txCtx, tx, identifier); err != nil || principal.UserID == "" || browser == nil {
+			return err
+		}
+		known, err = accountstate.KnownBrowser(txCtx, tx, browser, principal.UserID)
+		return err
+	}); err != nil {
+		return WebSession{}, err
+	}
+	if !lockedUntil.IsZero() && !known {
+		return s.lockedOut(ctx, transact, credentialBuiltin, identifier, lockedUntil)
+	}
+
+	encoded := s.administratorPasswordHash
 	if encoded == "" {
 		encoded = dummyPasswordHash()
 		principal = Principal{}
 	}
-	valid, err := verifyPassword(encoded, password)
+	valid, err := verifyPassword(encoded, attempt.Password)
 	if err != nil {
 		return WebSession{}, err
 	}
 	if principal.UserID == "" || !valid {
-		return s.failedSignIn(ctx, credentialBuiltin, identifier, false)
+		return s.wrongPassword(ctx, transact, credentialBuiltin, identifier, browser, known, principal.UserID)
 	}
-	return s.createWebSession(ctx, principal, credentialBuiltin, identifier)
+	session, err := s.finishPasswordSignIn(ctx, transact, principal, credentialBuiltin, attempt)
+	if err == nil && !session.Confirmation {
+		breakGlassSignIns.Add(1)
+	}
+	return session, err
 }
+
+// breakGlassSignIns counts administrator's sign-ins in this process, for an
+// alert: the emergency account should hardly ever be used.
+var breakGlassSignIns atomic.Int64
 
 // addressKey groups IPv6 visitors by /64, the smallest block one subscriber
 // usually controls, so they cannot get a fresh count from every address in it.
@@ -257,6 +294,8 @@ func (s *Service) AuthenticateWebSession(ctx context.Context, token string) (Pri
 		return Principal{}, &AppError{Kind: KindUnauthorized, Message: "a valid web session is required"}
 	}
 	var principal Principal
+	var credentialType string
+	var confirmedUntil *time.Time
 	err := s.pool.QueryRow(ctx, `UPDATE web_sessions session
 		SET last_seen_at=transaction_timestamp(),
 			idle_expires_at=LEAST(session.absolute_expires_at,transaction_timestamp()+$2*interval '1 second')
@@ -271,9 +310,15 @@ func (s *Service) AuthenticateWebSession(ctx context.Context, token string) (Pri
 		  AND session.idle_expires_at>transaction_timestamp()
 		  AND session.absolute_expires_at>transaction_timestamp()
 		  AND u.status='active'
-		RETURNING u.id::text,u.username,session.id::text`, sessionDigest(token), int64(sessionIdle/time.Second)).Scan(&principal.UserID, &principal.Username, &principal.CredentialID)
+		RETURNING u.id::text,u.username,session.id::text,session.credential_type,
+			CASE WHEN session.confirmed_at>transaction_timestamp()-$3*interval '1 second' THEN session.confirmed_at+$3*interval '1 second' END`, sessionDigest(token), int64(accountstate.SessionIdle/time.Second),
+		int64(ConfirmedFor/time.Second)).Scan(&principal.UserID, &principal.Username, &principal.CredentialID, &credentialType, &confirmedUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Principal{}, &AppError{Kind: KindUnauthorized, Message: "a valid web session is required"}
+	}
+	principal.SignedInWith = map[string]string{credentialBuiltin: BreakGlassUsername, credentialLDAP: SignInLDAP, credentialOIDC: SignInOIDC}[credentialType]
+	if confirmedUntil != nil {
+		principal.ConfirmedUntil = *confirmedUntil
 	}
 	return principal, err
 }

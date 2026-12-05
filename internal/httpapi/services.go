@@ -21,15 +21,19 @@ type serviceJSON struct {
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	Roles       []string  `json:"roles"`
+	Audience    []string  `json:"audience"`
 }
 
 func serviceOut(v services.Service) serviceJSON {
-	roles := v.Roles
+	roles, audience := v.Roles, v.Audience
 	if roles == nil {
 		roles = []string{}
 	}
+	if audience == nil {
+		audience = []string{}
+	}
 	return serviceJSON{"service", v.ID, v.Name, v.Domain, v.DisplayName, v.Description, v.URL, v.Status, v.Revision,
-		v.CreatedAt, v.UpdatedAt, roles}
+		v.CreatedAt, v.UpdatedAt, roles, audience}
 }
 
 type createServiceBody struct {
@@ -150,6 +154,27 @@ func (a *API) serviceRole(w http.ResponseWriter, r *http.Request, add bool) {
 		result, err = a.app.AddServiceRole(r.Context(), cmd)
 	} else {
 		result, err = a.app.RemoveServiceRole(r.Context(), cmd)
+	}
+	a.writeLinkResult(w, r, add, result, err)
+}
+
+func (a *API) putServiceAudience(w http.ResponseWriter, r *http.Request) {
+	a.serviceAudience(w, r, true)
+}
+func (a *API) deleteServiceAudience(w http.ResponseWriter, r *http.Request) {
+	a.serviceAudience(w, r, false)
+}
+func (a *API) serviceAudience(w http.ResponseWriter, r *http.Request, add bool) {
+	if !requireNoQuery(w, r) || !requireEmptyBody(w, r) {
+		return
+	}
+	cmd := application.ServiceAudienceCommand{ServiceName: r.PathValue("service"), GroupName: r.PathValue("group")}
+	var result application.RelationshipResult
+	var err error
+	if add {
+		result, err = a.app.AddServiceAudience(r.Context(), cmd)
+	} else {
+		result, err = a.app.RemoveServiceAudience(r.Context(), cmd)
 	}
 	a.writeLinkResult(w, r, add, result, err)
 }

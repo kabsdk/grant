@@ -13,7 +13,7 @@ type resultPage struct {
 func renderPortalPage(w http.ResponseWriter, status int, name, title string, csrf p.Secret, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	formPage.ExecuteTemplate(w, name, accountPageFrame{Title: title, SelfService: true, CSRF: csrf, Data: data})
+	formPage.ExecuteTemplate(w, name, accountPageFrame{Title: title, Organization: organizationOf(w), SelfService: true, CSRF: csrf, Data: data, Theme: themeOf(w)})
 }
 
 func accountResult(w http.ResponseWriter, status int, title string, data resultPage) {
@@ -27,7 +27,7 @@ func mailMessage(state string) string {
 	case "retrying":
 		return "We’re having trouble sending the confirmation email. We’ll try again shortly."
 	case "failed":
-		return "We couldn’t send the confirmation email. Send another email, or contact your Grant administrator for help."
+		return "We couldn’t send the confirmation email. Send another email, or contact your administrator for help."
 	case "cancelled":
 		return "This confirmation email was cancelled. Send another email to continue."
 	case "expired":
@@ -45,7 +45,10 @@ func passwordMessage(op *p.PasswordOperation) (string, bool) {
 	case "succeeded":
 		return "Your last password update completed. Use your new password the next time it is needed.", false
 	case "rejected":
-		return "Your last password update did not complete. Your password is unchanged. You can try again.", false
+		if op.Failure == "directory_unavailable" {
+			return "Not changed: My account couldn't reach the directory. Try again.", false
+		}
+		return refusedPassword, false
 	case "claimed", "writing":
 		return "Your password update is still running. Wait a moment before trying another change.", true
 	case "uncertain", "resolved":

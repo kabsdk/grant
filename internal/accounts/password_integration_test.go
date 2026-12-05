@@ -95,6 +95,11 @@ func TestPasswordChangeValidatesBeforeClaim(t *testing.T) {
 					req.Confirmation = req.NewPassword
 					want = "password_too_long"
 				case "missing_category":
+					// The character-mix rule is off unless the administrator turns it on.
+					if _, err = f.pool.Exec(ctx, `UPDATE person_password_policy SET require_mix=true`); err != nil {
+						t.Fatal(err)
+					}
+					req.ExpectedPolicyRevision++ // the form shows the rules as they are now
 					req.NewPassword, req.Confirmation = "lowercase7!", "lowercase7!"
 				case "revision":
 					req.ExpectedPolicyRevision++

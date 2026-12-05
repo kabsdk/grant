@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -34,8 +35,9 @@ type Config struct {
 	// AllowEmptyGroups keeps groups without members. 389 DS allows a
 	// groupOfNames without member; OpenLDAP does not.
 	AllowEmptyGroups bool
-	// AccountLockAttribute is nsAccountLock for 389 DS. When set, sync also
-	// locks disabled accounts against password binds.
+	// AccountLockAttribute is nsAccountLock for 389 DS, or
+	// pwdAccountLockedTime for OpenLDAP's ppolicy overlay. When set, sync
+	// also locks disabled accounts against password binds.
 	AccountLockAttribute string
 	UsernameAttribute    string
 	UserFilter           string
@@ -44,10 +46,6 @@ type Config struct {
 	GroupFilter          string
 	GroupObjectClasses   []string
 	PageSize             uint32
-	// MaxRemovalsPerRun limits removed memberships, deleted users, new account
-	// locks and the members of deleted groups. A larger plan skips all of
-	// those removals.
-	MaxRemovalsPerRun int
 }
 
 // DefaultConfig is the directory layout Grant assumes until grant.yaml says
@@ -65,7 +63,6 @@ func DefaultConfig() Config {
 		GroupObjectClasses:   []string{"top", "groupOfNames", "posixGroup"},
 		UserObjectClasses:    []string{"top", "inetOrgPerson", "posixAccount", "shadowAccount"},
 		PageSize:             500,
-		MaxRemovalsPerRun:    50,
 	}
 }
 
@@ -98,4 +95,30 @@ func (c Config) tlsConfig() (*tls.Config, error) {
 // connection, including the separate user bind used for sign-in.
 func (c Config) TLSConfig() (*tls.Config, error) {
 	return c.tlsConfig()
+}
+
+// permanentLock is ppolicy's pwdAccountLockedTime for an account locked until
+// an administrator unlocks it.
+const permanentLock = "000001010000Z"
+
+// ppolicyLock says whether accounts are locked through OpenLDAP's ppolicy.
+func (c Config) ppolicyLock() bool {
+	return strings.EqualFold(c.AccountLockAttribute, "pwdAccountLockedTime")
+}
+
+// lockValue is what sync writes to lock a disabled account.
+func (c Config) lockValue() string {
+	if c.ppolicyLock() {
+		return permanentLock
+	}
+	return "true"
+}
+
+// Locks says whether a value of the lock attribute keeps the account from
+// signing in with its password.
+func (c Config) Locks(value string) bool {
+	if c.ppolicyLock() {
+		return value != ""
+	}
+	return strings.EqualFold(value, "true")
 }

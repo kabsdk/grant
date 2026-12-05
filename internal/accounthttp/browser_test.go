@@ -20,6 +20,9 @@ type loginBackend struct {
 }
 
 func (*loginBackend) Ready(context.Context) error { return nil }
+func (*loginBackend) RequestNav(context.Context, p.Secret) (*p.RequestNav, error) {
+	return &p.RequestNav{Username: "erin", Mine: 2}, nil
+}
 func (*loginBackend) Context(context.Context, p.Secret, []p.Family) (*p.Context, error) {
 	return &p.Context{Family: "preauthentication", CSRFToken: p.Secret(strings.Repeat("A", 43)), ExpiresAt: "2099-01-01T00:00:00Z"}, nil
 }
@@ -39,8 +42,9 @@ func TestSelfServiceLoginUsesSharedUIAndExplainsRecovery(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, request("/login"))
 	body := w.Body.String()
-	if w.Code != 200 || !strings.Contains(body, `class="panel stack"`) || !strings.Contains(body, `href="/static/account.css"`) || !strings.Contains(body, `class="brand"`) || !strings.Contains(body, "signs in to management, not here") || strings.Contains(body, "/login/break-glass") {
-		t.Fatal("shared login layout or recovery guidance missing")
+	if w.Code != 200 || !strings.Contains(body, `class="panel stack"`) || !strings.Contains(body, `href="/static/account.css"`) || !strings.Contains(body, `<span class="brand">My account</span>`) ||
+		!strings.Contains(body, `<title>Sign in · My account</title>`) || !strings.Contains(body, `id="administrator-note" hidden`) || strings.Contains(body, "/login/break-glass") {
+		t.Fatal("shared login layout or recovery guidance missing, or the note shows before anyone typed administrator")
 	}
 	if strings.Contains(body, `name="next"`) || strings.Contains(body, `href="/users"`) {
 		t.Fatal("management form fields or navigation leaked into public login")
@@ -53,9 +57,48 @@ func TestSelfServiceLoginUsesSharedUIAndExplainsRecovery(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, passwordSignIn(c.Origin))
-	if w.Code != 401 || b.logins != 1 || !strings.Contains(w.Body.String(), "recovery account signs in to management, not here") || strings.Contains(w.Body.String(), "synthetic wrong password") {
+	if w.Code != 401 || b.logins != 1 || !strings.Contains(w.Body.String(), "administrator signs in to Management, with Recovery sign in, not here.") || strings.Contains(w.Body.String(), "synthetic wrong password") {
 		t.Fatal("recovery rejection did not explain the correct interface")
 	}
+	// Someone else whose password is refused isn't told about administrator.
+	r := passwordSignIn(c.Origin)
+	r.Body = io.NopCloser(strings.NewReader(url.Values{"username": {"erin"}, "password": {"wrong"}, "csrf_token": {strings.Repeat("A", 43)}}.Encode()))
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 401 || strings.Contains(w.Body.String(), "administrator signs in") || !strings.Contains(w.Body.String(), "The username or password was not accepted.") {
+		t.Fatal("a refused sign-in mentioned administrator:", w.Code)
+	}
+}
+
+// The header names the organization people know, and every title ends with
+// My account.
+func TestHeaderNamesTheOrganization(t *testing.T) {
+	c := config(t)
+	c.Organization = "Example"
+	h := New(c, &loginBackend{})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, request("/login"))
+	body := w.Body.String()
+	if !strings.Contains(body, `<span class="brand">Example <small>· My account</small></span>`) || !strings.Contains(body, "<title>Sign in · My account</title>") || strings.Contains(body, "Grant") {
+		t.Fatal("header or title:", body[:min(len(body), 600)])
+	}
+}
+
+// A directory that doesn't answer gets sign-in's own message.
+func TestSignInSaysTheDirectoryIsDown(t *testing.T) {
+	c := config(t)
+	h := New(c, &directoryDownBackend{})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, passwordSignIn(c.Origin))
+	if w.Code != 503 || !strings.Contains(w.Body.String(), "Sign-in isn&#39;t available right now: My account can&#39;t reach the directory. Try again in a few minutes.") {
+		t.Fatal("directory down:", w.Code)
+	}
+}
+
+type directoryDownBackend struct{ loginBackend }
+
+func (*directoryDownBackend) LoginLDAP(context.Context, p.Secret, p.LDAPSignIn) (*p.AccountCredential, error) {
+	return nil, &accounts.Error{Code: "directory_unavailable"}
 }
 
 // passwordSignIn is a complete password form posted from a sign-in page.

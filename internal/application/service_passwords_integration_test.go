@@ -369,7 +369,7 @@ func TestServicePasswordsThroughTheAPIAndUI(t *testing.T) {
 	if err := app.ConfigureAdministratorPassword(ctx, adminPassword, application.DefaultBuiltinPasswordPolicy()); err != nil {
 		t.Fatal(err)
 	}
-	session, err := app.LoginBuiltin(ctx, application.BreakGlassUsername, adminPassword)
+	session, err := app.SignInBreakGlass(ctx, application.PasswordAttempt{Username: application.BreakGlassUsername, Password: adminPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,12 +379,12 @@ func TestServicePasswordsThroughTheAPIAndUI(t *testing.T) {
 	}
 	cookie := &http.Cookie{Name: "grant_session", Value: session.Token, Path: "/"}
 	botID := userID(t, f, "su_elasticsearch_reader")
-	page := uiCall(t, ui, http.MethodGet, "/users/"+botID, nil, cookie)
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "A new password reaches LDAP at the next sync") {
+	page := uiCall(t, ui, http.MethodGet, "/users/"+botID+"/password", nil, cookie)
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "The old one works until the next sync") {
 		t.Fatalf("account page while changing: %d %s", page.Code, page.Body.String())
 	}
 	second := syncPassword(t, app, "su_elasticsearch_reader")
-	page = uiCall(t, ui, http.MethodGet, "/users/"+botID, nil, cookie)
+	page = uiCall(t, ui, http.MethodGet, "/users/"+botID+"/password", nil, cookie)
 	if !strings.Contains(page.Body.String(), "Show password") || !strings.Contains(page.Body.String(), "Change password") ||
 		strings.Contains(page.Body.String(), second) {
 		t.Fatalf("account page: %s", page.Body.String())
@@ -409,4 +409,37 @@ func TestServicePasswordsThroughTheAPIAndUI(t *testing.T) {
 	if changedUI.Code != http.StatusSeeOther || passwordState(t, app, "su_elasticsearch_reader") != application.ServicePasswordChanging {
 		t.Fatalf("change in the UI: %d", changedUI.Code)
 	}
+}
+
+// A service account's Password tab says who last made its password and who
+// last saw it, to those who may read its history.
+func TestServicePasswordHistorySaysWhoChangedAndSawIt(t *testing.T) {
+	f := setup(t)
+	f.app = application.NewWithPool(f.pool, change.PostgresRecorder{})
+	f.app.ConfigureServicePasswords(newPasswordKey(t))
+	adminID := bootstrapApprover(t, f)
+	admin := as(adminID)
+	ownerID, plainID := f.user("bot_owner"), f.user("plain")
+	_, err := f.app.CreateDomain(admin, application.CreateDomain{Name: "bots", DisplayName: "Bots", Owners: []string{"bot_owner"}})
+	mustAllow(t, "create domain", err)
+	owner := as(ownerID)
+	bot, err := f.app.CreateUser(owner, application.CreateUser{Username: "su_helper", Domain: "bots", DisplayName: "Helper", Kind: "service"})
+	mustAllow(t, "the owner creates a service account", err)
+	acts, err := f.app.ServicePasswordHistory(admin, bot.ID)
+	if err != nil || acts.ChangedAt == nil || acts.ChangedBy != "bot_owner" || acts.ShownAt != nil || acts.ShownTo != "" {
+		t.Fatalf("a new account: %+v %v", acts, err)
+	}
+	syncPassword(t, f.app, "su_helper")
+	_, err = f.app.ShowServicePassword(admin, "su_helper")
+	mustAllow(t, "show", err)
+	_, err = f.app.ShowServicePassword(owner, "su_helper")
+	mustAllow(t, "show again", err)
+	_, err = f.app.ChangeServicePassword(admin, "su_helper")
+	mustAllow(t, "change", err)
+	acts, err = f.app.ServicePasswordHistory(owner, bot.ID)
+	if err != nil || acts.ChangedBy != application.BreakGlassUsername || acts.ShownAt == nil || acts.ShownTo != "bot_owner" {
+		t.Fatalf("after showing and changing: %+v %v", acts, err)
+	}
+	_, err = f.app.ServicePasswordHistory(as(plainID), bot.ID)
+	mustForbid(t, "someone else reads who saw it", err)
 }

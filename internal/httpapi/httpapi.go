@@ -90,6 +90,7 @@ func (a *API) register() *http.ServeMux {
 	a.route(mux, "/api/v1/services", "GET, HEAD, POST", map[string]http.HandlerFunc{http.MethodGet: a.listServices, http.MethodPost: a.createService})
 	a.route(mux, "/api/v1/services/{service}", "GET, HEAD, PATCH", map[string]http.HandlerFunc{http.MethodGet: a.getService, http.MethodPatch: a.patchService})
 	a.route(mux, "/api/v1/services/{service}/roles/{role}", "PUT, DELETE", map[string]http.HandlerFunc{http.MethodPut: a.putServiceRole, http.MethodDelete: a.deleteServiceRole})
+	a.route(mux, "/api/v1/services/{service}/audience/{group}", "PUT, DELETE", map[string]http.HandlerFunc{http.MethodPut: a.putServiceAudience, http.MethodDelete: a.deleteServiceAudience})
 	a.route(mux, "/api/v1/services/{service}/history", "GET, HEAD", map[string]http.HandlerFunc{http.MethodGet: a.serviceHistory})
 
 	a.route(mux, "/api/v1/delegations", "POST", map[string]http.HandlerFunc{http.MethodPost: a.createDelegation})
@@ -196,11 +197,13 @@ func acceptsJSON(value string) bool {
 }
 
 type userJSON struct {
-	Type          string    `json:"type"`
-	UID           string    `json:"uid"`
-	Username      string    `json:"username"`
-	DisplayName   string    `json:"display_name"`
-	Email         string    `json:"email"`
+	Type        string `json:"type"`
+	UID         string `json:"uid"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	// Email, UIDNumber, HomeDirectory and LoginShell are null for a person
+	// whose details the caller may not read.
+	Email         *string   `json:"email"`
 	Status        string    `json:"status"`
 	Revision      int64     `json:"revision"`
 	CreatedAt     time.Time `json:"created_at"`
@@ -208,8 +211,8 @@ type userJSON struct {
 	Kind          string    `json:"kind"`
 	Surname       string    `json:"surname"`
 	UIDNumber     *int      `json:"uid_number"`
-	HomeDirectory string    `json:"home_directory"`
-	LoginShell    string    `json:"login_shell"`
+	HomeDirectory *string   `json:"home_directory"`
+	LoginShell    *string   `json:"login_shell"`
 	// Domain is null for people, who belong to no domain.
 	Domain *string `json:"domain"`
 }
@@ -219,6 +222,15 @@ type requestSettingsJSON struct {
 	Requestable       bool `json:"requestable"`
 	ApprovalsRequired int  `json:"approvals_required"`
 	DirectAdd         bool `json:"direct_add"`
+	// TimeLimit is the longest it is given for, such as "3m"; null for no limit.
+	TimeLimit *string `json:"time_limit"`
+}
+
+func limitOut(limit string) *string {
+	if limit == "" {
+		return nil
+	}
+	return &limit
 }
 
 type groupJSON struct {
@@ -255,10 +267,6 @@ type roleJSON struct {
 	Builtin     bool      `json:"builtin"`
 	requestSettingsJSON
 }
-type userRefJSON struct {
-	UID      string `json:"uid"`
-	Username string `json:"username"`
-}
 type namedRefJSON struct {
 	UID  string `json:"uid"`
 	Name string `json:"name"`
@@ -275,26 +283,30 @@ type accessJSON struct {
 }
 
 func userOut(v identity.User) userJSON {
-	// The break-glass account has no UID number; it is never a directory
-	// account.
+	var email, home, shell *string
 	var uidNumber *int
-	if !v.IsBreakGlass() {
-		uidNumber = &v.UIDNumber
+	if !v.Withheld {
+		email, home, shell = &v.Email, &v.HomeDirectory, &v.LoginShell
+		// The break-glass account has no UID number; it is never a
+		// directory account.
+		if !v.IsBreakGlass() {
+			uidNumber = &v.UIDNumber
+		}
 	}
 	var domain *string
 	if v.Kind == application.UserKindService {
 		domain = &v.Domain
 	}
-	return userJSON{"user", v.ID, v.Username, v.DisplayName, v.Email, v.Status, v.Revision, v.CreatedAt, v.UpdatedAt,
-		v.Kind, v.Surname, uidNumber, v.HomeDirectory, v.LoginShell, domain}
+	return userJSON{"user", v.ID, v.Username, v.DisplayName, email, v.Status, v.Revision, v.CreatedAt, v.UpdatedAt,
+		v.Kind, v.Surname, uidNumber, home, shell, domain}
 }
 func groupOut(v groups.Group) groupJSON {
 	return groupJSON{"group", v.ID, v.Name, v.Domain, v.DisplayName, v.Description, v.Status, v.Revision, v.CreatedAt, v.UpdatedAt,
-		v.GIDNumber, v.Builtin, v.Protected, requestSettingsJSON{v.Requestable, v.ApprovalsRequired, v.DirectAdd}, v.SelfServicePasswordReset}
+		v.GIDNumber, v.Builtin, v.Protected, requestSettingsJSON{v.Requestable, v.ApprovalsRequired, v.DirectAdd, limitOut(v.TimeLimit)}, v.SelfServicePasswordReset}
 }
 func roleOut(v roles.Role) roleJSON {
 	return roleJSON{"role", v.ID, v.Name, v.Domain, v.DisplayName, v.Description, v.Status, v.Revision, v.CreatedAt, v.UpdatedAt,
-		v.Builtin, requestSettingsJSON{v.Requestable, v.ApprovalsRequired, v.DirectAdd}}
+		v.Builtin, requestSettingsJSON{v.Requestable, v.ApprovalsRequired, v.DirectAdd, limitOut(v.TimeLimit)}}
 }
 
 func escapedCatalogPath(value string) string { return url.PathEscape(value) }
