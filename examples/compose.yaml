@@ -7,7 +7,7 @@ name: grant-dev
 services:
   # Holds Grant's users, access rules and history.
   postgres:
-    image: postgres:18
+    image: postgres:19
     environment:
       POSTGRES_DB: grant_dev
       POSTGRES_USER: grant_dev
