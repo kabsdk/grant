@@ -47,7 +47,7 @@ services:
   # Catches Grant's email so you can read it at http://127.0.0.1:8025. It accepts
   # only @example.test recipients and never forwards anything.
   mailpit:
-    image: axllent/mailpit:v1.31.4
+    image: axllent/mailpit:v1.34.1
     environment:
       MP_DATABASE: /data/mailpit.db
       MP_SMTP_RELAY_ALL: "false"
