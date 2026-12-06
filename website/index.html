@@ -742,7 +742,7 @@ GRANT_SMTP_PASSWORD=REPLACE_WITH_YOUR_RELAY_PASSWORD</code></pre></div>
   --publish 443:8081 \
   --mount type=bind,src="$PWD/grant.yaml",dst=/etc/grant/grant.yaml,readonly \
   --mount type=bind,src="$PWD/tls",dst=/etc/grant/tls,readonly \
-  ghcr.io/kabsdk/grant:v0.2.0</code></pre></div>
+  ghcr.io/kabsdk/grant:v0.2.1</code></pre></div>
     <p>Inside the container, management listens on 8080 and My account on 8081, so this publishes management on the private address only. Grant creates its tables and the built-in <code>administrator</code>; <code>docker logs grant</code> shows why if it stops.</p>
   </div>
 

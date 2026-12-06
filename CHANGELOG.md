@@ -2,6 +2,14 @@
 
 What each release of Grant changes.
 
+## v0.2.1
+
+### Changes
+
+- My account with single sign-on no longer says "Your account is temporarily
+  unavailable" on every sign-in page once a sign-in through the provider was
+  begun more than 10 minutes earlier. Upgrading clears it.
+
 ## v0.2.0
 
 ### Changes

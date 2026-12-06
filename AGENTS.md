@@ -8,9 +8,10 @@ Never cause mail to a real mailbox: don't create people with
 use My account's email flows on real accounts, or send through a real SMTP relay
 or email provider in any other way.
 
-Deploying or restarting a Grant that has real mail settings is allowed, because
-Grant only emails when a person asks. A start does deliver mail that is already
-waiting, though, so check first:
+Deploying or restarting a Grant that has real mail settings is allowed. Grant
+emails when a person asks, when a request needs or gets a decision, and before
+access ends. A start does deliver mail that is already waiting, though, so check
+first:
 
 ```sql
 SELECT state, purpose, count(*) FROM account_mail_outbox

@@ -155,6 +155,54 @@ func TestOIDCSignIn(t *testing.T) {
 	code(t, err, "authentication_failed")
 }
 
+// An attempt expires with the form it began from, and names it until the
+// hourly pruning takes it: the next sign-in page must still get its form.
+func TestSignInFormAfterAnAttemptExpiredWithItsForm(t *testing.T) {
+	f := accountSetup(t, nil)
+	f.service.ConfigureOIDC(&fakeOIDC{identity: OIDCIdentity{Issuer: "https://sso.example.test", Subject: "subject-1", Username: "profile_person"}})
+	ctx := context.Background()
+	begin := func() (*OIDCStart, string) {
+		t.Helper()
+		pre := f.preauth(t)
+		out, err := f.service.BeginOIDC(ctx, pre.Token, f.browser(pre.CSRFToken))
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(out.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out, u.Query().Get("state")
+	}
+	// One attempt completed, one abandoned, and a form that began none.
+	attempt, state := begin()
+	if _, err := f.service.CompleteOIDC(ctx, attempt.Correlation, state, "good", nil); err != nil {
+		t.Fatal(err)
+	}
+	begin()
+	f.preauth(t)
+	for _, statement := range []string{
+		`UPDATE account_oidc_attempts SET created_at=created_at-interval '1 hour',expires_at=expires_at-interval '1 hour'`,
+		`UPDATE account_sessions SET created_at=created_at-interval '1 hour',idle_expires_at=idle_expires_at-interval '1 hour',
+		 absolute_expires_at=absolute_expires_at-interval '1 hour' WHERE family='preauthentication'`,
+	} {
+		if _, err := f.pool.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.preauth(t)
+	var named, unnamed int
+	if err := f.pool.QueryRow(ctx, `SELECT
+		count(*) FILTER (WHERE EXISTS(SELECT 1 FROM account_oidc_attempts attempt WHERE attempt.initiating_session_id=session.id)),
+		count(*) FILTER (WHERE NOT EXISTS(SELECT 1 FROM account_oidc_attempts attempt WHERE attempt.initiating_session_id=session.id))
+		FROM account_sessions session WHERE family='preauthentication'`).Scan(&named, &unnamed); err != nil {
+		t.Fatal(err)
+	}
+	if named != 2 || unnamed != 1 {
+		t.Fatalf("forms named by an attempt %d, others %d; want 2 and the new one", named, unnamed)
+	}
+}
+
 // Single sign-on links to someone who administers something only within the
 // hour after a root owner allows it, and every link tells the person.
 // Messages are captured in memory.

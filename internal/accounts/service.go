@@ -389,8 +389,14 @@ func (s *Service) CreatePreauthentication(ctx context.Context, request p.Preauth
 	}
 	var expires time.Time
 	err = s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `DELETE FROM account_sessions WHERE id IN (SELECT id FROM account_sessions
-		 WHERE family='preauthentication' AND absolute_expires_at<clock_timestamp() LIMIT 100)`)
+		// An expired form that a single sign-on attempt still names stays: the
+		// hourly pruning deletes the attempt first, then the form.
+		_, err := tx.Exec(ctx, `DELETE FROM account_sessions WHERE id IN (SELECT id FROM account_sessions session
+		 WHERE family='preauthentication' AND absolute_expires_at<clock_timestamp()
+		 AND NOT EXISTS(SELECT 1 FROM account_tokens token WHERE token.session_id=session.id)
+		 AND NOT EXISTS(SELECT 1 FROM account_oidc_attempts attempt WHERE attempt.session_id=session.id)
+		 AND NOT EXISTS(SELECT 1 FROM account_oidc_attempts attempt WHERE attempt.initiating_session_id=session.id)
+		 LIMIT 100)`)
 		if err != nil {
 			return err
 		}
