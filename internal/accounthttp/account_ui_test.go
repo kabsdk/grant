@@ -180,6 +180,48 @@ func TestRefusedProfileSaysInvisibleCharactersAreNotAllowed(t *testing.T) {
 	}
 }
 
+// The display name is the whole name, so My account shows it as it is and
+// the surname in a row of its own, as management does.
+func TestAccountShowsTheNameOnce(t *testing.T) {
+	b := &accountUIBackend{account: p.Account{Username: "alice", Profile: p.Profile{DisplayName: "Alice Berg", Surname: "Berg", Revision: 2}}}
+	r := request("/account")
+	r.AddCookie(&http.Cookie{Name: cookieNames[p.AccountFamily], Value: strings.Repeat("A", 43)})
+	w := httptest.NewRecorder()
+	New(config(t), b).ServeHTTP(w, r)
+	body := w.Body.String()
+	if w.Code != 200 || strings.Contains(body, "Berg Berg") || !strings.Contains(body, "<h1>Alice Berg</h1>") ||
+		!strings.Contains(body, `<div class="k">Surname</div><div>Berg</div>`) {
+		t.Fatalf("got %d: %s", w.Code, body)
+	}
+}
+
+type profileConflictBackend struct{ accountUIBackend }
+
+func (b *profileConflictBackend) UpdateOwnProfile(context.Context, p.Secret, p.ProfileUpdate) (*p.Profile, error) {
+	return nil, &accounts.Error{Code: "state_changed"}
+}
+
+// A name changed elsewhere is said once, by the fields, with the saved name
+// and surname apart, and the person's edits stay in the fields.
+func TestProfileChangedElsewhereIsSaidOnce(t *testing.T) {
+	c := config(t)
+	b := &profileConflictBackend{accountUIBackend{account: p.Account{Username: "alice", Profile: p.Profile{DisplayName: "Alice Berg", Surname: "Berg", Revision: 3}}}}
+	values := url.Values{"display_name": {"Alice M. Berg"}, "surname": {"Berg"}, "expected_revision": {"2"}, "csrf_token": {strings.Repeat("A", 43)}}
+	r := request("/account/profile")
+	r.Method = "POST"
+	r.Body = io.NopCloser(strings.NewReader(values.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", c.Origin)
+	r.AddCookie(&http.Cookie{Name: cookieNames[p.AccountFamily], Value: strings.Repeat("A", 43)})
+	w := httptest.NewRecorder()
+	New(c, b).ServeHTTP(w, r)
+	body := w.Body.String()
+	if w.Code != 409 || strings.Count(body, "changed elsewhere") != 1 || !strings.Contains(body, `value="Alice M. Berg"`) ||
+		!strings.Contains(body, `<p class="notice bad" role="alert">It was changed elsewhere to <strong>Alice Berg</strong>, surname <strong>Berg</strong>.`) {
+		t.Fatalf("got %d: %s", w.Code, body)
+	}
+}
+
 // A person for whom self-service password reset is off reads, before they
 // need it, which groups turn it off, how they are in them, and whom to ask.
 func TestAccountExplainsWhyForgotPasswordIsOff(t *testing.T) {

@@ -15,7 +15,7 @@ gives every user a Linux UID that is never reused.
 ## What you get
 
 - **Requests and approvals**: people ask for access in My account, and the owners of what they ask for approve it,
-  with as many approvers as you require.
+  one of them or up to five.
 - **Owners per area**: domains put each part of the catalog under the people responsible for it, and delegations
   hand out single tasks, such as approving Chat requests, without ownership.
 - **Groups computed for you**: roles bundle groups and groups include groups, and Grant writes every effective member

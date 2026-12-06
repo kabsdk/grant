@@ -2,6 +2,18 @@
 
 What each release of Grant changes.
 
+## v0.2.2
+
+### Changes
+
+- My account shows a person's name as it is, with the surname in a row of its
+  own, instead of adding the surname to a name that already holds it.
+- Saving a name someone else changed meanwhile says so once, by the fields,
+  with the saved name and surname apart.
+- The manual no longer mentions the limit on removals per sync that v0.2.0
+  removed, and says that a request can need from 1 to 5 approvals; so does the
+  README.
+
 ## v0.2.1
 
 ### Changes
