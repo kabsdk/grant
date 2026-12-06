@@ -10,12 +10,13 @@
 
 {{define "account-overview"}}<div class="col wide">
 {{if .Message}}<p class="notice" role="status">{{.Message}}</p>{{end}}
-<div><h1>{{.DisplayName}}{{if .Surname}} {{.Surname}}{{end}}</h1><p class="sub"><span class="mono">{{.Username}}</span>{{if .Email}} · {{.Email}}{{end}}</p></div>
+<div><h1>{{.DisplayName}}</h1><p class="sub"><span class="mono">{{.Username}}</span>{{if .Email}} · {{.Email}}{{end}}</p></div>
 {{if .Waits}}<section class="panel waits" aria-labelledby="waits-heading"><h2 id="waits-heading">Waiting for you</h2><ul class="roles">
 {{range .Waits}}<li><div><div class="name">{{.Title}}</div><div class="hint">{{.Hint}}</div></div><div class="state"><a class="button small{{if .Ghost}} ghost{{end}}" href="{{.URL}}">{{.Action}}</a></div></li>{{end}}</ul></section>{{end}}
 <div class="grid">
 <section class="panel" aria-labelledby="profile-heading"><h2 id="profile-heading">Profile</h2><div class="kv">
-<div><div class="k">Name</div><div class="v"><span>{{.DisplayName}}{{if .Surname}} {{.Surname}}{{end}}</span><a class="button small ghost" href="/account/profile">Edit</a></div></div>
+<div><div class="k">Name</div><div class="v"><span>{{.DisplayName}}</span><a class="button small ghost" href="/account/profile">Edit</a></div></div>
+{{if .Surname}}<div><div class="k">Surname</div><div>{{.Surname}}</div></div>{{end}}
 <div><div class="k">Username</div><div><span class="mono">{{.Username}}</span> <span class="hint">· you sign in with this; it doesn't change</span></div></div>
 <div class="stack tight"><div class="k">Email address</div>
 <div class="v"><span class="row tight">{{if .Email}}{{.Email}}{{else}}Not set{{end}} {{if .Verified}}<span class="badge good">Confirmed</span>{{else}}<span class="badge warn">Not confirmed</span>{{end}}</span>{{if .EmailChange}}<a class="button small ghost" href="/account/email">Change</a>{{end}}</div>
@@ -42,12 +43,12 @@
 </div>{{end}}
 
 {{define "account-profile"}}<div class="col"><a class="back" href="/account">← My account</a>
-{{if .Message}}<p class="notice" role="status">{{.Message}}</p>{{end}}
+{{if and .Message (not .Conflict)}}<p class="notice" role="status">{{.Message}}</p>{{end}}
 <form class="panel stack" action="/account/profile" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="expected_revision" value="{{.Revision}}">
 <h1>Edit your name</h1>
 <div class="field"><label for="display-name">Name</label><input id="display-name" name="display_name" value="{{.DisplayName}}" autocomplete="name" required maxlength="256" autofocus></div>
 <div class="field"><label for="surname">Surname (optional)</label><input id="surname" name="surname" value="{{.Surname}}" autocomplete="family-name" maxlength="255"></div>
-{{if .Conflict}}<p class="notice bad">It was changed elsewhere to <strong>{{.Current.DisplayName}}</strong>{{if .Current.Surname}} {{.Current.Surname}}{{end}}. Your edits are shown above. <a href="/account/profile">Load the saved name</a> before editing again.</p>{{end}}
+{{if .Conflict}}<p class="notice bad" role="alert">It was changed elsewhere to <strong>{{.Current.DisplayName}}</strong>{{if .Current.Surname}}, surname <strong>{{.Current.Surname}}</strong>{{end}}. Your edits are shown above. <a href="/account/profile">Load the saved name</a> before editing again.</p>{{end}}
 <div class="row"><button type="submit">Save</button><a class="button quiet" href="/account">Cancel</a></div></form></div>{{end}}
 
 {{define "account-verification"}}{{if not .Verified}}{{if .Verification}}
