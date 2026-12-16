@@ -43,21 +43,22 @@ type OIDCIdentity struct {
 	Issuer   string
 	Subject  string
 	Username string
-	// Fresh is set when the provider proved the person signed in during
-	// this attempt, rather than reusing an earlier sign-in.
-	Fresh bool
+	// SignedInAt is when the person last signed in at the provider, which may
+	// reuse that sign-in; zero if the provider didn't say.
+	SignedInAt time.Time
 }
 
 // OIDCIdentityProvider performs discovery, authorization URL construction,
 // code exchange, and ID-token verification. It never decides what a Grant
 // user may do.
 type OIDCIdentityProvider interface {
-	// AuthorizationURL fails while the provider hasn't been reached. fresh
-	// asks the provider to sign the person in again, whatever it remembers.
-	AuthorizationURL(state, nonce, codeChallenge string, fresh bool) (string, error)
+	// AuthorizationURL fails while the provider hasn't been reached. maxAge,
+	// unless 0, asks the provider to sign the person in again if they last
+	// did longer ago than that.
+	AuthorizationURL(state, nonce, codeChallenge string, maxAge time.Duration) (string, error)
 	// ExchangeAndVerify redeems a code for the attempt begun at the time
-	// given; fresh refuses an earlier sign-in the provider reused.
-	ExchangeAndVerify(ctx context.Context, code, verifier, nonce string, startedAt time.Time, fresh bool) (OIDCIdentity, error)
+	// given, and refuses a sign-in older than maxAge, unless 0, allowed then.
+	ExchangeAndVerify(ctx context.Context, code, verifier, nonce string, startedAt time.Time, maxAge time.Duration) (OIDCIdentity, error)
 }
 
 // OIDCSignIn sends the browser to the provider. The site must tie State to that
@@ -335,7 +336,7 @@ func (s *Service) finishPasswordSignIn(ctx context.Context, transact transactor,
 		return s.createWebSessionOn(ctx, transact, principal, credentialType, attempt.KnownBrowser, expected...)
 	}
 	return WebSession{Confirmation: true}, transact(ctx, func(tx pgx.Tx) error {
-		return s.confirmSession(ctx, tx, attempt.confirm, principal.UserID, credentialType)
+		return s.confirmSession(ctx, tx, attempt.confirm, principal.UserID, credentialType, time.Now())
 	})
 }
 
@@ -485,7 +486,7 @@ func (s *Service) createWebSessionOn(ctx context.Context, transact transactor, p
 	out := WebSession{Token: token, Principal: principal, KnownBrowser: knownBrowser}
 	actorCtx := change.WithActor(change.WithCredential(ctx, credentialType, ""), principal.UserID)
 	err = transact(actorCtx, func(tx pgx.Tx) error {
-		if err := s.insertWebSession(actorCtx, tx, &out, credentialType, true, expected...); err != nil {
+		if err := s.insertWebSession(actorCtx, tx, &out, credentialType, time.Now(), expected...); err != nil {
 			return err
 		}
 		return accountstate.RememberBrowser(actorCtx, tx, secretDigest(knownBrowser), principal.UserID)
@@ -493,9 +494,9 @@ func (s *Service) createWebSessionOn(ctx context.Context, transact transactor, p
 	return out, err
 }
 
-// insertWebSession makes a session; confirmed says the sign-in proved just now
-// that it was the person, as a password or a fresh single sign-on does.
-func (s *Service) insertWebSession(ctx context.Context, tx pgx.Tx, out *WebSession, credentialType string, confirmed bool, expected ...accountstate.State) error {
+// insertWebSession makes a session; confirmedAt is when the person proved it
+// was them, zero if that isn't known.
+func (s *Service) insertWebSession(ctx context.Context, tx pgx.Tx, out *WebSession, credentialType string, confirmedAt time.Time, expected ...accountstate.State) error {
 	var status, kind string
 	var protected bool
 	if err := tx.QueryRow(ctx, `SELECT status,kind,is_break_glass FROM users WHERE id=$1 FOR UPDATE`, out.Principal.UserID).Scan(&status, &kind, &protected); err != nil {
@@ -518,10 +519,10 @@ func (s *Service) insertWebSession(ctx context.Context, tx pgx.Tx, out *WebSessi
 	err = tx.QueryRow(ctx, `INSERT INTO web_sessions(user_id,token_hash,idle_expires_at,absolute_expires_at,credential_type,
 		credential_version,lifecycle_version,authentication_version,sign_in_revision,confirmed_at)
 		VALUES($1,$2,transaction_timestamp()+$3*interval '1 second',transaction_timestamp()+$4*interval '1 second',$5,$6,$7,$8,$9,
-		CASE WHEN $10 THEN transaction_timestamp() END)
+		CASE WHEN $10 THEN LEAST($11::timestamptz,transaction_timestamp()) END)
 		RETURNING created_at,idle_expires_at,absolute_expires_at`, out.Principal.UserID, sessionDigest(out.Token),
 		int64(accountstate.SessionIdle/time.Second), int64(accountstate.SessionAbsolute/time.Second), credentialType,
-		state.CredentialVersion, state.LifecycleVersion, state.AuthenticationVersion, state.SignInRevision, confirmed).
+		state.CredentialVersion, state.LifecycleVersion, state.AuthenticationVersion, state.SignInRevision, !confirmedAt.IsZero(), confirmedAt).
 		Scan(&out.CreatedAt, &out.IdleExpiresAt, &out.AbsoluteExpiresAt)
 	if err != nil {
 		return databaseError(err, "web session")
@@ -565,8 +566,9 @@ func (s *Service) BeginOIDCSignIn(ctx context.Context, next string) (OIDCSignIn,
 	return s.beginOIDC(ctx, next, "")
 }
 
-// BeginOIDCConfirm sends the person at a Management session to the provider
-// to sign in again, which confirms the session (ConfirmedFor).
+// BeginOIDCConfirm sends the person at a Management session to the provider,
+// to sign in again unless they did within ConfirmedFor, which confirms the
+// session from that sign-in on.
 func (s *Service) BeginOIDCConfirm(ctx context.Context, next string) (OIDCSignIn, error) {
 	kind, session := change.Credential(ctx)
 	if kind != credentialWebSession || session == "" {
@@ -593,7 +595,7 @@ func (s *Service) beginOIDC(ctx context.Context, next, confirm string) (OIDCSign
 		return OIDCSignIn{}, fmt.Errorf("generate PKCE verifier: %w", err)
 	}
 	challenge := base64.RawURLEncoding.EncodeToString(secretDigest(verifier))
-	authorizationURL, err := s.oidcIdentity.AuthorizationURL(state, nonce, challenge, confirm != "")
+	authorizationURL, err := s.oidcIdentity.AuthorizationURL(state, nonce, challenge, oidcMaxAge(confirm))
 	if err != nil {
 		log.Printf("OIDC sign-in unavailable: %v", err)
 		return OIDCSignIn{}, &AppError{Kind: KindUnavailable, Message: "Single sign-on isn't available right now. Try again later."}
@@ -613,6 +615,15 @@ func (s *Service) beginOIDC(ctx context.Context, next, confirm string) (OIDCSign
 		return OIDCSignIn{}, &AppError{Kind: KindUnauthorized, Message: "sign-in configuration changed"}
 	}
 	return OIDCSignIn{URL: authorizationURL, State: state}, nil
+}
+
+// oidcMaxAge is how long ago the person may have signed in at the provider: a
+// sign-in takes any, the confirmation of the session confirm a recent one.
+func oidcMaxAge(confirm string) time.Duration {
+	if confirm == "" {
+		return 0
+	}
+	return ConfirmedFor
 }
 
 func (s *Service) CompleteOIDCSignIn(ctx context.Context, state, code string) (WebSession, string, error) {
@@ -636,7 +647,7 @@ func (s *Service) CompleteOIDCSignIn(ctx context.Context, state, code string) (W
 	if err != nil {
 		return WebSession{}, "", err
 	}
-	identity, err := s.oidcIdentity.ExchangeAndVerify(ctx, code, verifier, nonce, startedAt, confirm != "")
+	identity, err := s.oidcIdentity.ExchangeAndVerify(ctx, code, verifier, nonce, startedAt, oidcMaxAge(confirm))
 	if err != nil {
 		log.Printf("OIDC sign-in failed during token verification: %v", err)
 		_, failureErr := s.failedSignIn(ctx, credentialOIDC, loginIdentifierDigest(""), false)
@@ -671,14 +682,14 @@ func (s *Service) CompleteOIDCSignIn(ctx context.Context, state, code string) (W
 			err := tx.QueryRow(ctx, `SELECT u.id::text FROM web_sessions session JOIN users u ON u.id=session.user_id
 				WHERE session.id=$1 AND session.revoked_at IS NULL AND session.credential_type=$2
 				AND u.oidc_issuer=$3 AND u.oidc_subject=$4`, confirm, credentialOIDC, identity.Issuer, identity.Subject).Scan(&userID)
-			if errors.Is(err, pgx.ErrNoRows) || err == nil && !identity.Fresh {
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && identity.SignedInAt.IsZero() {
 				return nil
 			}
 			if err != nil {
 				return err
 			}
 			confirmed = true
-			return s.confirmSession(change.WithActor(ctx, userID), tx, confirm, userID, credentialOIDC)
+			return s.confirmSession(change.WithActor(ctx, userID), tx, confirm, userID, credentialOIDC, identity.SignedInAt)
 		})
 		if err != nil {
 			return WebSession{}, "", err
@@ -784,7 +795,7 @@ func (s *Service) CompleteOIDCSignIn(ctx context.Context, state, code string) (W
 			return err
 		}
 		out = WebSession{Token: token, Principal: principal}
-		return s.insertWebSession(actorCtx, tx, &out, credentialOIDC, identity.Fresh)
+		return s.insertWebSession(actorCtx, tx, &out, credentialOIDC, identity.SignedInAt)
 	})
 	if err != nil {
 		return WebSession{}, "", err

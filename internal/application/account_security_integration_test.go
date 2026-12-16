@@ -569,11 +569,11 @@ func TestOIDCAccountChangeFencesCodeExchange(t *testing.T) {
 	}
 }
 
-func (p *oidcProviderFunc) AuthorizationURL(state, _, _ string, _ bool) (string, error) {
+func (p *oidcProviderFunc) AuthorizationURL(state, _, _ string, _ time.Duration) (string, error) {
 	p.state = state
 	return "https://id.example.test/authorize", nil
 }
-func (p *oidcProviderFunc) ExchangeAndVerify(context.Context, string, string, string, time.Time, bool) (application.OIDCIdentity, error) {
+func (p *oidcProviderFunc) ExchangeAndVerify(context.Context, string, string, string, time.Time, time.Duration) (application.OIDCIdentity, error) {
 	return p.exchange()
 }
 

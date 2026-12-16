@@ -9,13 +9,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ConfirmedFor is how long signing in to Management, or confirming it's them
-// since, lets a person do sensitive things there: change who owns a domain,
-// give or end a delegation, see a service account's password, make a reset
-// link or an API token, allow an administrator's single sign-on link, and
-// agree to what directory sync deletes. OWASP's ASVS asks for
-// re-authentication before sensitive actions; the window is Grant's own
-// number.
+// ConfirmedFor is how long signing in to Management (at the provider, with
+// single sign-on), or confirming it's them since, lets a person do sensitive
+// things there: change who owns a domain, give or end a delegation, see a
+// service account's password, make a reset link or an API token, allow an
+// administrator's single sign-on link, and agree to what directory sync
+// deletes. OWASP's ASVS asks for re-authentication before sensitive actions;
+// the window is Grant's own number.
 const ConfirmedFor = 10 * time.Minute
 
 // requireConfirmed refuses a sensitive change made from a Management session
@@ -67,10 +67,10 @@ func (s *Service) ConfirmWebSession(ctx context.Context, attempt PasswordAttempt
 }
 
 // confirmSession marks session, userID's and signed in with credentialType,
-// as confirmed now.
-func (s *Service) confirmSession(ctx context.Context, tx pgx.Tx, session, userID, credentialType string) error {
-	tag, err := tx.Exec(ctx, `UPDATE web_sessions SET confirmed_at=transaction_timestamp()
-		WHERE id=$1 AND user_id=$2 AND credential_type=$3 AND revoked_at IS NULL`, session, userID, credentialType)
+// as confirmed at the time given.
+func (s *Service) confirmSession(ctx context.Context, tx pgx.Tx, session, userID, credentialType string, at time.Time) error {
+	tag, err := tx.Exec(ctx, `UPDATE web_sessions SET confirmed_at=LEAST($4::timestamptz,transaction_timestamp())
+		WHERE id=$1 AND user_id=$2 AND credential_type=$3 AND revoked_at IS NULL`, session, userID, credentialType, at)
 	if err != nil {
 		return err
 	}

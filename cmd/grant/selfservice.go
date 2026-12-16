@@ -124,11 +124,11 @@ func startSelfService(ctx context.Context, databaseURL string, settings *config.
 type selfServiceOIDC struct{ *signin.OIDCProvider }
 
 func (o selfServiceOIDC) AuthorizationURL(state, nonce, codeChallenge string) (string, error) {
-	return o.OIDCProvider.AuthorizationURL(state, nonce, codeChallenge, false)
+	return o.OIDCProvider.AuthorizationURL(state, nonce, codeChallenge, 0)
 }
 
 func (o selfServiceOIDC) ExchangeAndVerify(ctx context.Context, code, verifier, nonce string, startedAt time.Time) (accounts.OIDCIdentity, error) {
-	identity, err := o.OIDCProvider.ExchangeAndVerify(ctx, code, verifier, nonce, startedAt, false)
+	identity, err := o.OIDCProvider.ExchangeAndVerify(ctx, code, verifier, nonce, startedAt, 0)
 	return accounts.OIDCIdentity{Issuer: identity.Issuer, Subject: identity.Subject, Username: identity.Username}, err
 }
 

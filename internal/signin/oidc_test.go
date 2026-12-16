@@ -66,6 +66,8 @@ func TestOIDCProviderAuthorizationAndTokenVerification(t *testing.T) {
 			claims["azp"] = "another-client"
 		case "fresh-login":
 			claims["auth_time"] = time.Now().Unix()
+		case "recent-login":
+			claims["auth_time"] = time.Now().Add(-5 * time.Minute).Unix()
 		case "reused-login":
 			claims["auth_time"] = time.Now().Add(-time.Hour).Unix()
 		}
@@ -88,7 +90,7 @@ func TestOIDCProviderAuthorizationAndTokenVerification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	address, err := provider.AuthorizationURL("state-value", "expected-nonce", "challenge-value", false)
+	address, err := provider.AuthorizationURL("state-value", "expected-nonce", "challenge-value", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,30 +113,39 @@ func TestOIDCProviderAuthorizationAndTokenVerification(t *testing.T) {
 	if query.Has("prompt") || query.Has("max_age") {
 		t.Fatal("a fresh sign-in was asked for without force_login")
 	}
-	if _, err := provider.ExchangeAndVerify(context.Background(), "reused-login", "pkce-verifier", "expected-nonce", time.Now(), false); err != nil {
+	if _, err := provider.ExchangeAndVerify(context.Background(), "reused-login", "pkce-verifier", "expected-nonce", time.Now(), 0); err != nil {
 		t.Fatal("an earlier provider sign-in was refused without force_login:", err)
 	}
-	// Confirming it's them in Management asks for a fresh sign-in, and
-	// takes nothing else.
-	confirming, err := provider.AuthorizationURL("state-value", "expected-nonce", "challenge-value", true)
+	// Confirming it's them in Management asks for a sign-in from the last ten
+	// minutes, and takes nothing older.
+	const maxAge = 10 * time.Minute
+	confirming, err := provider.AuthorizationURL("state-value", "expected-nonce", "challenge-value", maxAge)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fresh, err := url.Parse(confirming); err != nil || fresh.Query().Get("prompt") != "login" || fresh.Query().Get("max_age") != "0" {
-		t.Fatalf("a confirmation didn't ask for a fresh sign-in: %s %v", confirming, err)
+	if recent, err := url.Parse(confirming); err != nil || recent.Query().Has("prompt") || recent.Query().Get("max_age") != "600" {
+		t.Fatalf("a confirmation didn't ask for a recent sign-in: %s %v", confirming, err)
 	}
-	if _, err := provider.ExchangeAndVerify(context.Background(), "reused-login", "pkce-verifier", "expected-nonce", time.Now(), true); err == nil {
-		t.Fatal("a confirmation took an earlier provider sign-in")
+	for _, code := range []string{"reused-login", "valid"} {
+		if _, err := provider.ExchangeAndVerify(context.Background(), code, "pkce-verifier", "expected-nonce", time.Now(), maxAge); err == nil {
+			t.Fatalf("a confirmation took the %s sign-in, an hour old or of unknown age", code)
+		}
 	}
-	if identity, err := provider.ExchangeAndVerify(context.Background(), "fresh-login", "pkce-verifier", "expected-nonce", time.Now(), true); err != nil || !identity.Fresh {
-		t.Fatalf("a confirmation refused a fresh sign-in: %+v %v", identity, err)
+	for code, age := range map[string]time.Duration{"fresh-login": 0, "recent-login": 5 * time.Minute} {
+		identity, err := provider.ExchangeAndVerify(context.Background(), code, "pkce-verifier", "expected-nonce", time.Now(), maxAge)
+		if err != nil {
+			t.Fatalf("a confirmation refused the %s: %v", code, err)
+		}
+		if got := time.Since(identity.SignedInAt); got < age || got > age+time.Minute {
+			t.Fatalf("the %s was %s ago, want %s", code, got, age)
+		}
 	}
 
-	identity, err := provider.ExchangeAndVerify(context.Background(), "valid", "pkce-verifier", "expected-nonce", time.Now(), false)
+	identity, err := provider.ExchangeAndVerify(context.Background(), "valid", "pkce-verifier", "expected-nonce", time.Now(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if identity.Issuer != server.URL || identity.Subject != "subject-1" || identity.Username != "alice" {
+	if identity.Issuer != server.URL || identity.Subject != "subject-1" || identity.Username != "alice" || !identity.SignedInAt.IsZero() {
 		t.Fatalf("identity=%+v", identity)
 	}
 	if receivedVerifier != "pkce-verifier" {
@@ -143,7 +154,7 @@ func TestOIDCProviderAuthorizationAndTokenVerification(t *testing.T) {
 
 	for _, code := range []string{"wrong-nonce", "wrong-audience", "wrong-issuer", "expired", "unsigned", "wrong-azp"} {
 		t.Run(code, func(t *testing.T) {
-			if _, err := provider.ExchangeAndVerify(context.Background(), code, "pkce-verifier", "expected-nonce", time.Now(), false); err == nil {
+			if _, err := provider.ExchangeAndVerify(context.Background(), code, "pkce-verifier", "expected-nonce", time.Now(), 0); err == nil {
 				t.Fatalf("%s token was accepted", code)
 			}
 		})
@@ -225,7 +236,7 @@ func TestForceLoginRequiresAFreshProviderSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	address, err := provider.AuthorizationURL("state", "expected-nonce", "challenge", false)
+	address, err := provider.AuthorizationURL("state", "expected-nonce", "challenge", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,11 +248,11 @@ func TestForceLoginRequiresAFreshProviderSignIn(t *testing.T) {
 		t.Fatalf("force_login did not ask for a fresh sign-in: %v", query)
 	}
 	started := time.Now()
-	if _, err := provider.ExchangeAndVerify(context.Background(), "fresh", "verifier", "expected-nonce", started, false); err != nil {
+	if _, err := provider.ExchangeAndVerify(context.Background(), "fresh", "verifier", "expected-nonce", started, 0); err != nil {
 		t.Fatal("fresh sign-in refused:", err)
 	}
 	for _, code := range []string{"reused", "no-auth-time"} {
-		if _, err := provider.ExchangeAndVerify(context.Background(), code, "verifier", "expected-nonce", started, false); err == nil {
+		if _, err := provider.ExchangeAndVerify(context.Background(), code, "verifier", "expected-nonce", started, 0); err == nil {
 			t.Fatalf("%s sign-in accepted with force_login", code)
 		}
 	}
@@ -294,7 +305,7 @@ func TestRequiredACRRefusesOtherSignIns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	address, err := provider.AuthorizationURL("state", "expected-nonce", "challenge", false)
+	address, err := provider.AuthorizationURL("state", "expected-nonce", "challenge", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,12 +317,12 @@ func TestRequiredACRRefusesOtherSignIns(t *testing.T) {
 		t.Fatalf("acr_values = %q", got)
 	}
 	for _, code := range []string{"mfa", "phrh"} {
-		if _, err := provider.ExchangeAndVerify(context.Background(), code, "verifier", "expected-nonce", time.Now(), false); err != nil {
+		if _, err := provider.ExchangeAndVerify(context.Background(), code, "verifier", "expected-nonce", time.Now(), 0); err != nil {
 			t.Fatalf("acr %s refused: %v", code, err)
 		}
 	}
 	for _, code := range []string{"pwd", "none"} {
-		if _, err := provider.ExchangeAndVerify(context.Background(), code, "verifier", "expected-nonce", time.Now(), false); err == nil {
+		if _, err := provider.ExchangeAndVerify(context.Background(), code, "verifier", "expected-nonce", time.Now(), 0); err == nil {
 			t.Fatalf("acr %s accepted", code)
 		}
 	}
@@ -335,15 +346,15 @@ func TestOIDCProviderCanComeBackAfterStartup(t *testing.T) {
 	defer cancel()
 	provider := startOIDCProvider(ctx, "management_ui", OIDCConfig{Issuer: server.URL, ClientID: "grant-client", ClientSecret: "client-secret",
 		RedirectURL: "https://grant.example.test/login/oidc/callback"}, 10*time.Millisecond)
-	if _, err := provider.AuthorizationURL("state", "nonce", "challenge", false); !errors.Is(err, ErrOIDCUnreachable) {
+	if _, err := provider.AuthorizationURL("state", "nonce", "challenge", 0); !errors.Is(err, ErrOIDCUnreachable) {
 		t.Fatalf("provider away: %v", err)
 	}
-	if _, err := provider.ExchangeAndVerify(ctx, "code", "verifier", "nonce", time.Now(), false); !errors.Is(err, ErrOIDCUnreachable) {
+	if _, err := provider.ExchangeAndVerify(ctx, "code", "verifier", "nonce", time.Now(), 0); !errors.Is(err, ErrOIDCUnreachable) {
 		t.Fatalf("exchange with the provider away: %v", err)
 	}
 	reachable.Store(true)
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		address, err := provider.AuthorizationURL("state", "nonce", "challenge", false)
+		address, err := provider.AuthorizationURL("state", "nonce", "challenge", 0)
 		if err == nil {
 			if !strings.HasPrefix(address, server.URL+"/authorize?") {
 				t.Fatal("authorization URL:", address)

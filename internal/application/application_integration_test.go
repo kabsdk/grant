@@ -90,8 +90,8 @@ func (v *recordingLDAPPasswordVerifier) VerifyPassword(_ context.Context, userna
 type fakeOIDCIdentityProvider struct {
 	identities map[string]application.OIDCIdentity
 	state      string
-	// fresh is whether the last attempt asked for a fresh sign-in.
-	fresh bool
+	// maxAge is how old a sign-in the last attempt asked for.
+	maxAge time.Duration
 }
 
 func sha256Bytes(value string) []byte {
@@ -99,17 +99,16 @@ func sha256Bytes(value string) []byte {
 	return digest[:]
 }
 
-func (p *fakeOIDCIdentityProvider) AuthorizationURL(state, _, _ string, fresh bool) (string, error) {
-	p.state, p.fresh = state, fresh
+func (p *fakeOIDCIdentityProvider) AuthorizationURL(state, _, _ string, maxAge time.Duration) (string, error) {
+	p.state, p.maxAge = state, maxAge
 	return "https://identity.example.test/authorize?state=" + url.QueryEscape(state), nil
 }
 
-func (p *fakeOIDCIdentityProvider) ExchangeAndVerify(_ context.Context, code, _, _ string, _ time.Time, fresh bool) (application.OIDCIdentity, error) {
+func (p *fakeOIDCIdentityProvider) ExchangeAndVerify(_ context.Context, code, _, _ string, _ time.Time, _ time.Duration) (application.OIDCIdentity, error) {
 	identity, ok := p.identities[code]
 	if !ok {
 		return application.OIDCIdentity{}, errors.New("invalid authorization code")
 	}
-	identity.Fresh = identity.Fresh || fresh
 	return identity, nil
 }
 
