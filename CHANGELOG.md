@@ -2,6 +2,19 @@
 
 What each release of Grant changes.
 
+## v0.2.3
+
+### Changes
+
+- With single sign-on, management counts a sign-in at the provider from the last
+  10 minutes before it shows a service account's password or does anything else
+  that needs a recent one; until now it always asked again, unless `force_login`
+  was set. The ID token's `auth_time` says when that was.
+- When it was longer ago, Grant asks the provider for a sign-in from the last 10
+  minutes (`max_age=600`) instead of a new one whatever it remembers, which some
+  providers never completed (Authelia up to 4.39.28: "Failed to confirm your
+  identity"). `force_login` still asks for a new one at every sign-in.
+
 ## v0.2.2
 
 ### Changes

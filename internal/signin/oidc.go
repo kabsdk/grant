@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -29,9 +30,9 @@ const (
 // ErrOIDCUnreachable means Grant hasn't reached the provider since it started.
 var ErrOIDCUnreachable = errors.New("the OIDC provider has not been reached")
 
-// freshLoginSkew allows for clocks that differ between Grant and the provider
-// when force_login checks that the provider asked for the password again.
-const freshLoginSkew = 30 * time.Second
+// authTimeSkew allows for clocks that differ between Grant and the provider
+// when Grant checks that a sign-in is as recent as it asked for.
+const authTimeSkew = 30 * time.Second
 
 type OIDCProvider struct {
 	config        OIDCConfig
@@ -111,9 +112,10 @@ func (p *OIDCProvider) discover(ctx context.Context) error {
 	return nil
 }
 
-// AuthorizationURL sends the person to the provider. fresh, or force_login,
-// asks it to sign them in again whatever it remembers.
-func (p *OIDCProvider) AuthorizationURL(state, nonce, codeChallenge string, fresh bool) (string, error) {
+// AuthorizationURL sends the person to the provider. maxAge, unless 0, asks it
+// to sign them in again if they last did longer ago than that; force_login asks
+// it to whatever it remembers.
+func (p *OIDCProvider) AuthorizationURL(state, nonce, codeChallenge string, maxAge time.Duration) (string, error) {
 	endpoints := p.endpoints.Load()
 	if endpoints == nil {
 		return "", ErrOIDCUnreachable
@@ -126,18 +128,20 @@ func (p *OIDCProvider) AuthorizationURL(state, nonce, codeChallenge string, fres
 	if len(p.config.RequiredACR) > 0 {
 		options = append(options, oauth2.SetAuthURLParam("acr_values", strings.Join(p.config.RequiredACR, " ")))
 	}
-	if p.forceLogin || fresh {
-		// Both ask the provider to sign the person in again; max_age also
-		// makes it report auth_time, which ExchangeAndVerify checks.
+	// max_age also makes the provider report auth_time, which
+	// ExchangeAndVerify checks.
+	if p.forceLogin {
 		options = append(options, oauth2.SetAuthURLParam("prompt", "login"), oauth2.SetAuthURLParam("max_age", "0"))
+	} else if maxAge > 0 {
+		options = append(options, oauth2.SetAuthURLParam("max_age", strconv.FormatInt(int64(maxAge/time.Second), 10)))
 	}
 	return endpoints.oauth.AuthCodeURL(state, options...), nil
 }
 
 // ExchangeAndVerify redeems code for the sign-in attempt started at
-// startedAt and returns who signed in. With fresh, or force_login, it refuses
-// an earlier sign-in the provider reused.
-func (p *OIDCProvider) ExchangeAndVerify(ctx context.Context, code, verifier, expectedNonce string, startedAt time.Time, fresh bool) (application.OIDCIdentity, error) {
+// startedAt and returns who signed in, and when. With maxAge, or force_login,
+// it refuses an earlier sign-in than AuthorizationURL asked for.
+func (p *OIDCProvider) ExchangeAndVerify(ctx context.Context, code, verifier, expectedNonce string, startedAt time.Time, maxAge time.Duration) (application.OIDCIdentity, error) {
 	endpoints := p.endpoints.Load()
 	if endpoints == nil {
 		return application.OIDCIdentity{}, ErrOIDCUnreachable
@@ -186,15 +190,24 @@ func (p *OIDCProvider) ExchangeAndVerify(ctx context.Context, code, verifier, ex
 			return application.OIDCIdentity{}, errors.New("ID token authorized party does not match the client ID")
 		}
 	}
-	if p.forceLogin || fresh {
-		// A provider may ignore prompt=login, so check that the person
-		// really signed in during this attempt.
+	// A provider need not say when the person signed in unless it was asked.
+	var signedInAt time.Time
+	if raw, found := claims["auth_time"]; found {
 		var authTime int64
-		if raw, found := claims["auth_time"]; !found || json.Unmarshal(raw, &authTime) != nil {
-			return application.OIDCIdentity{}, errors.New("ID token has no auth_time, so force_login can't confirm a fresh sign-in")
+		if json.Unmarshal(raw, &authTime) == nil && authTime > 0 {
+			signedInAt = time.Unix(authTime, 0)
 		}
-		if time.Unix(authTime, 0).Before(startedAt.Add(-freshLoginSkew)) {
-			return application.OIDCIdentity{}, errors.New("the provider reused an earlier sign-in although force_login asked for a fresh one")
+	}
+	if p.forceLogin {
+		maxAge = 0
+	}
+	if p.forceLogin || maxAge > 0 {
+		// A provider may ignore prompt and max_age, so check what it did.
+		if signedInAt.IsZero() {
+			return application.OIDCIdentity{}, errors.New("ID token has no auth_time, so Grant can't tell when the person signed in")
+		}
+		if signedInAt.Before(startedAt.Add(-maxAge - authTimeSkew)) {
+			return application.OIDCIdentity{}, errors.New("the provider reused an earlier sign-in although Grant asked for a recent one")
 		}
 	}
 	if len(p.config.RequiredACR) > 0 {
@@ -211,5 +224,5 @@ func (p *OIDCProvider) ExchangeAndVerify(ctx context.Context, code, verifier, ex
 	if err != nil {
 		return application.OIDCIdentity{}, err
 	}
-	return application.OIDCIdentity{Issuer: idToken.Issuer, Subject: idToken.Subject, Username: username, Fresh: p.forceLogin || fresh}, nil
+	return application.OIDCIdentity{Issuer: idToken.Issuer, Subject: idToken.Subject, Username: username, SignedInAt: signedInAt}, nil
 }

@@ -104,57 +104,85 @@ func TestSensitiveActionsNeedARecentConfirmation(t *testing.T) {
 	}
 }
 
-// Single sign-on confirms by signing in again at the provider, as the same
-// person. A sign-in the provider didn't prove fresh doesn't count as one.
-func TestSingleSignOnConfirmsWithAFreshSignIn(t *testing.T) {
+// Single sign-on confirms from when the person last signed in at the provider,
+// which may be before this sign-in: one from the last ten minutes confirms the
+// session, and an older one, or one of unknown age, has to be renewed there by
+// the same person.
+func TestSingleSignOnConfirmsFromTheProviderSignIn(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	aliceID := f.user("oidc_alice")
-	provider := &fakeOIDCIdentityProvider{identities: map[string]application.OIDCIdentity{
-		"alice":   {Issuer: "https://identity.example.test", Subject: "subject-1", Username: "oidc_alice"},
-		"someone": {Issuer: "https://identity.example.test", Subject: "subject-2", Username: "oidc_bob"},
-	}}
 	f.user("oidc_bob")
+	ago := func(subject, username string, age time.Duration) application.OIDCIdentity {
+		return application.OIDCIdentity{Issuer: "https://identity.example.test", Subject: subject, Username: username, SignedInAt: time.Now().Add(-age)}
+	}
+	unknown := ago("subject-1", "oidc_alice", 0)
+	unknown.SignedInAt = time.Time{}
+	provider := &fakeOIDCIdentityProvider{identities: map[string]application.OIDCIdentity{
+		"now":          ago("subject-1", "oidc_alice", 0),
+		"nine minutes": ago("subject-1", "oidc_alice", 9*time.Minute),
+		"an hour":      ago("subject-1", "oidc_alice", time.Hour),
+		"unknown":      unknown,
+		"ahead":        ago("subject-1", "oidc_alice", -time.Hour),
+		"someone else": ago("subject-2", "oidc_bob", 0),
+	}}
 	if err := f.app.ConfigureSignIn(ctx, application.SignInOIDC, nil, provider); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.app.BeginOIDCSignIn(ctx, "/"); err != nil || provider.fresh {
-		t.Fatalf("a sign-in asked for a fresh one: %v", err)
-	}
-	session, _, err := f.app.CompleteOIDCSignIn(ctx, provider.state, "alice")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sessionID string
-	var confirmed bool
-	read := func() {
+	signIn := func(code string) (token string) {
 		t.Helper()
-		if err := f.pool.QueryRow(ctx, `SELECT id::text,confirmed_at IS NOT NULL FROM web_sessions WHERE token_hash=$1`,
-			sha256Bytes(session.Token)).Scan(&sessionID, &confirmed); err != nil {
+		if _, err := f.app.BeginOIDCSignIn(ctx, "/"); err != nil || provider.maxAge != 0 {
+			t.Fatalf("a sign-in asked for one from the last %s: %v", provider.maxAge, err)
+		}
+		session, _, err := f.app.CompleteOIDCSignIn(ctx, provider.state, code)
+		if err != nil {
 			t.Fatal(err)
 		}
+		return session.Token
 	}
-	if read(); confirmed {
-		t.Fatal("a sign-in the provider may have reused confirmed the session")
+	// left is how much longer the session is confirmed.
+	left := func(token string) time.Duration {
+		t.Helper()
+		principal, err := f.app.AuthenticateWebSession(ctx, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if principal.ConfirmedUntil.IsZero() {
+			return 0
+		}
+		return time.Until(principal.ConfirmedUntil)
 	}
-	fromSession := change.WithCredential(as(aliceID), "web_session", sessionID)
-	if _, err := f.app.BeginOIDCConfirm(fromSession, "/users"); err != nil || !provider.fresh {
-		t.Fatalf("confirming didn't ask for a fresh sign-in: %v", err)
+	for code, want := range map[string]time.Duration{"now": 10 * time.Minute, "nine minutes": time.Minute, "an hour": 0, "unknown": 0, "ahead": 10 * time.Minute} {
+		if got := left(signIn(code)); got > want+time.Second || got < want-30*time.Second {
+			t.Errorf("signed in at the provider: %s: confirmed for %s more, want %s", code, got, want)
+		}
 	}
-	if _, _, err := f.app.CompleteOIDCSignIn(ctx, provider.state, "someone"); !application.IsKind(err, application.KindUnauthorized) {
-		t.Fatalf("someone else signing in confirmed alice: %v", err)
-	}
-	if read(); confirmed {
-		t.Fatal("someone else signing in confirmed alice")
-	}
-	if _, err := f.app.BeginOIDCConfirm(fromSession, "/users"); err != nil {
+
+	token := signIn("an hour")
+	var sessionID string
+	if err := f.pool.QueryRow(ctx, `SELECT id::text FROM web_sessions WHERE token_hash=$1`, sha256Bytes(token)).Scan(&sessionID); err != nil {
 		t.Fatal(err)
 	}
-	done, next, err := f.app.CompleteOIDCSignIn(ctx, provider.state, "alice")
-	if err != nil || !done.Confirmation || done.Token != "" || next != "/users" {
-		t.Fatalf("alice confirming: %+v %q %v", done, next, err)
+	fromSession := change.WithCredential(as(aliceID), "web_session", sessionID)
+	confirm := func(code string) (application.WebSession, string, error) {
+		t.Helper()
+		if _, err := f.app.BeginOIDCConfirm(fromSession, "/users"); err != nil || provider.maxAge != application.ConfirmedFor {
+			t.Fatalf("confirming asked for a sign-in from the last %s: %v", provider.maxAge, err)
+		}
+		return f.app.CompleteOIDCSignIn(ctx, provider.state, code)
 	}
-	if read(); !confirmed {
-		t.Fatal("alice's fresh sign-in didn't confirm her session")
+	for _, code := range []string{"someone else", "unknown"} {
+		if _, _, err := confirm(code); !application.IsKind(err, application.KindUnauthorized) || left(token) != 0 {
+			t.Fatalf("signed in at the provider: %s: confirmed alice: %v", code, err)
+		}
+	}
+	for code, want := range map[string]time.Duration{"nine minutes": time.Minute, "now": 10 * time.Minute} {
+		done, next, err := confirm(code)
+		if err != nil || !done.Confirmation || done.Token != "" || next != "/users" {
+			t.Fatalf("alice confirming: %+v %q %v", done, next, err)
+		}
+		if got := left(token); got > want+time.Second || got < want-30*time.Second {
+			t.Errorf("confirmed by a sign-in: %s: for %s more, want %s", code, got, want)
+		}
 	}
 }
