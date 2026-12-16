@@ -14,6 +14,8 @@ What each release of Grant changes.
   minutes (`max_age=600`) instead of a new one whatever it remembers, which some
   providers never completed (Authelia up to 4.39.28: "Failed to confirm your
   identity"). `force_login` still asks for a new one at every sign-in.
+- Built with Go 1.27.5 and go-jose 4.1.6, which fix published vulnerabilities in
+  the versions before.
 
 ## v0.2.2
 
